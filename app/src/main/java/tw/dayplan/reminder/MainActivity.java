@@ -1363,7 +1363,7 @@ public final class MainActivity extends Activity {
 
         body.addView(Ui.text(this, "Android 權限", 18, Ui.INK, true));
         Ui.gap(body, 8);
-        permission("通知", "允許顯示提醒通知。", notificationsOn(), () -> {
+        permission("通知", "允許倒數出現在下拉通知列與鎖定畫面。", notificationsOn(), () -> {
             if (Build.VERSION.SDK_INT >= 33
                     && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     && !getPreferences(MODE_PRIVATE).getBoolean("asked", false)) {
@@ -1374,6 +1374,16 @@ public final class MainActivity extends Activity {
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
             }
         });
+        reminderChannelSettings("優先倒數通知", Reminders.QUIET);
+        if (Reminders.soundEnabled(this) && !Reminders.isHighPriority(this, Reminders.tone(this).id)) {
+            reminderChannelSettings("有聲提醒通知", Reminders.tone(this).id);
+        }
+        TextView testCountdown = Ui.button(this, "測試倒數通知", Ui.GREEN, Ui.SOFT, 14);
+        testCountdown.setOnClickListener(v -> toast(Reminders.previewCountdown(this)
+                ? "請下拉通知列查看，也可以鎖定手機查看"
+                : "請先開啟通知和「優先倒數通知」"));
+        body.addView(testCountdown, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+        Ui.gap(body, 8);
         if (Build.VERSION.SDK_INT >= 31 && (Build.VERSION.SDK_INT < 33 || !Reminders.canScheduleExactly(this))) {
             permission("鬧鐘和提醒", "開始時提醒，之後每隔 1 分鐘再提醒一次，共 3 次。",
                     Reminders.canScheduleExactly(this),
@@ -1494,8 +1504,17 @@ public final class MainActivity extends Activity {
         return getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
 
+    private void reminderChannelSettings(String title, String channel) {
+        permission(title, "在系統通知設定允許提醒、彈出通知與鎖屏顯示。",
+                Reminders.isHighPriority(this, channel),
+                () -> launchSetting(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, channel)));
+    }
+
     private boolean missingReminderAccess() {
         return !notificationsOn() || !Reminders.canScheduleExactly(this)
+                || !Reminders.isHighPriority(this, Reminders.QUIET)
                 || !Reminders.canUseLockScreen(this) || !Settings.canDrawOverlays(this);
     }
 

@@ -13,12 +13,15 @@ import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.View;
+import android.widget.RemoteViews;
 
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -39,7 +42,8 @@ final class Reminders {
     private static final String LEGACY_SOUND_ENABLED = "piano";
     private static final String SOUND_TYPE = "sound_type";
     private static final String VIBRATION_ENABLED = "vibration_enabled";
-    private static final String QUIET = "quiet";
+    static final String QUIET = "quiet";
+    private static final String PREVIEW = "countdown_preview";
     private static final int FLAGS = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
 
     enum Tone {
@@ -120,6 +124,11 @@ final class Reminders {
                 || context.getSystemService(NotificationManager.class).canUseFullScreenIntent();
     }
 
+    static boolean isHighPriority(Context context, String id) {
+        NotificationChannel channel = context.getSystemService(NotificationManager.class).getNotificationChannel(id);
+        return channel != null && channel.getImportance() >= NotificationManager.IMPORTANCE_HIGH;
+    }
+
     static void schedule(Context context) {
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         long next = PlanStore.get(context).nextAlarm();
@@ -164,12 +173,14 @@ final class Reminders {
         boolean locked = context.getSystemService(KeyguardManager.class).isKeyguardLocked()
                 || !context.getSystemService(PowerManager.class).isInteractive();
         boolean overlayAllowed = Settings.canDrawOverlays(context);
-        boolean lockScreenNotifications = canUseLockScreen(context)
-                && context.getSystemService(NotificationManager.class).areNotificationsEnabled();
-        boolean direct = locked ? overlayAllowed && !lockScreenNotifications
-                : overlayAllowed || MainActivity.visible || ReminderActivity.visible;
         PlanStore.Row first = delivered.get(0);
         boolean fallbackSound = soundEnabled(context) && (playSound == null || !playSound.test(first));
+        String firstChannel = fallbackSound ? tone(context).id : QUIET;
+        boolean lockScreenNotifications = canUseLockScreen(context)
+                && context.getSystemService(NotificationManager.class).areNotificationsEnabled()
+                && isHighPriority(context, firstChannel);
+        boolean direct = locked ? overlayAllowed && !lockScreenNotifications
+                : overlayAllowed || MainActivity.visible || ReminderActivity.visible;
         if (vibrationEnabled(context)) vibrate(context);
         if (direct) {
             try {
@@ -179,7 +190,7 @@ final class Reminders {
             }
         }
         for (int index = 0; index < delivered.size(); index++) {
-            String channel = fallbackSound && index == 0 ? tone(context).id : QUIET;
+            String channel = index == 0 ? firstChannel : QUIET;
             publish(context, delivered.get(index), !direct && index == 0, channel, now, zone);
         }
         refreshScreens(context);
@@ -208,12 +219,14 @@ final class Reminders {
             channel.setSound(Uri.parse("android.resource://" + context.getPackageName() + "/raw/" + tone.id),
                     alarmAudio());
             channel.enableVibration(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             notifications.createNotificationChannel(channel);
         }
         NotificationChannel quiet = new NotificationChannel(QUIET, "靜音行程提醒",
                 NotificationManager.IMPORTANCE_HIGH);
         quiet.setSound(null, null);
         quiet.enableVibration(false);
+        quiet.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         notifications.createNotificationChannel(quiet);
     }
 
@@ -227,31 +240,58 @@ final class Reminders {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         PendingIntent open = PendingIntent.getActivity(context, 0, screen(context, row), FLAGS);
         int attempt = row.attempts + 1;
-        String attemptLabel = " · 第 " + attempt + " 次提醒";
-        long deadline = row.item.endMillis(zone);
-        boolean countingDown = deadline > now;
-        String timing = countingDown ? "倒數（負值為超時）" : "已超時";
         Intent dismissIntent = new Intent(context, ReminderReceiver.class).setAction(DISMISS)
                 .setData(data("dismiss", row).buildUpon().appendPath(Integer.toString(attempt)).build())
                 .putExtra(ID, row.id).putExtra(REVISION, row.revision).putExtra(ATTEMPT, attempt);
         PendingIntent dismiss = PendingIntent.getBroadcast(context, 0, dismissIntent, FLAGS);
-        Notification.Builder builder = new Notification.Builder(context, channel)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("現在要做｜" + row.item.title)
-                .setContentText(timing + attemptLabel)
-                .setStyle(new Notification.BigTextStyle().bigText(row.item.range() + "\n" + timing + attemptLabel))
-                .setColor(ReminderCountdown.phase(deadline - now).accent)
-                .setWhen(deadline)
-                .setShowWhen(true)
-                .setUsesChronometer(true)
-                .setChronometerCountDown(countingDown)
-                .setCategory(Notification.CATEGORY_ALARM)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
+        Notification.Builder builder = countdownNotice(context, channel, "現在要做｜" + row.item.title,
+                row.item.range() + " · 第 " + attempt + " 次提醒", now, row.item.endMillis(zone))
+                .setOngoing(true)
                 .setContentIntent(open)
                 .addAction(new Notification.Action.Builder(null, "關閉這次提醒", dismiss).build());
         if (fullScreen) builder.setFullScreenIntent(open, true);
         clearNotification(context, row.id);
         notifications.notify(tag(row.id), 1, builder.build());
+    }
+
+    static boolean previewCountdown(Context context) {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        NotificationChannel channel = notifications.getNotificationChannel(QUIET);
+        if (!notifications.areNotificationsEnabled() || channel == null
+                || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+        long now = System.currentTimeMillis();
+        notifications.notify(PREVIEW, 1, countdownNotice(context, QUIET, "倒數通知測試",
+                "此通知會自動關閉", now, now + 60_000L).setTimeoutAfter(120_000L).build());
+        return true;
+    }
+
+    private static Notification.Builder countdownNotice(Context context, String channel, String title,
+                                                        String detail, long now, long deadline) {
+        long remaining = deadline - now;
+        boolean countingDown = remaining > 0;
+        String timing = countingDown ? "倒數（負號表示超時）" : "已超時";
+        RemoteViews content = new RemoteViews(context.getPackageName(), R.layout.reminder_notification);
+        content.setTextViewText(R.id.notification_task, title);
+        content.setTextViewText(R.id.notification_status, timing);
+        long base = SystemClock.elapsedRealtime() + deadline - System.currentTimeMillis();
+        content.setChronometer(R.id.notification_timer, base, null, true);
+        content.setChronometerCountDown(R.id.notification_timer, countingDown);
+        RemoteViews expanded = content.clone();
+        expanded.setTextViewText(R.id.notification_detail, detail);
+        expanded.setViewVisibility(R.id.notification_detail, View.VISIBLE);
+        return new Notification.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(timing + " " + ReminderCountdown.format(remaining) + " · " + detail)
+                .setCustomContentView(content)
+                .setCustomBigContentView(expanded)
+                .setStyle(new Notification.DecoratedCustomViewStyle())
+                .setColor(ReminderCountdown.phase(remaining).accent)
+                .setWhen(now)
+                .setShowWhen(false)
+                .setPriority(Notification.PRIORITY_MAX)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setVisibility(Notification.VISIBILITY_PUBLIC);
     }
 
     private static Intent screen(Context context, PlanStore.Row row) {
