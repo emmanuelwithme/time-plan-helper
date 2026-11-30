@@ -651,7 +651,7 @@ public final class MainActivity extends Activity {
 
     private CompletionBadge completionBadge() {
         String name = badgeName();
-        return new CompletionBadge(this, name.isEmpty() ? "你好棒！" : name + " 好棒！");
+        return new CompletionBadge(this, name.isEmpty() ? "你好棒！" : name + "好棒！");
     }
 
     private void showCompletionForm(long id, Runnable onSaved) {
