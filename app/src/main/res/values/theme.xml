@@ -10,9 +10,9 @@
         <item name="android:windowLightStatusBar">false</item>
     </style>
     <style name="ReminderTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#123E35</item>
-        <item name="android:statusBarColor">#123E35</item>
-        <item name="android:navigationBarColor">#123E35</item>
-        <item name="android:colorAccent">#DEF3CB</item>
+        <item name="android:windowBackground">#191626</item>
+        <item name="android:statusBarColor">#191626</item>
+        <item name="android:navigationBarColor">#191626</item>
+        <item name="android:colorAccent">#E6DBFF</item>
     </style>
 </resources>

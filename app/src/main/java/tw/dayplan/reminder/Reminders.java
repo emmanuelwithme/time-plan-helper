@@ -180,7 +180,7 @@ final class Reminders {
         }
         for (int index = 0; index < delivered.size(); index++) {
             String channel = fallbackSound && index == 0 ? tone(context).id : QUIET;
-            publish(context, delivered.get(index), !direct && index == 0, channel);
+            publish(context, delivered.get(index), !direct && index == 0, channel, now, zone);
         }
         refreshScreens(context);
     }
@@ -223,11 +223,14 @@ final class Reminders {
     }
 
     private static void publish(Context context, PlanStore.Row row, boolean fullScreen,
-                                String channel) {
+                                String channel, long now, ZoneId zone) {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         PendingIntent open = PendingIntent.getActivity(context, 0, screen(context, row), FLAGS);
         int attempt = row.attempts + 1;
         String attemptLabel = " · 第 " + attempt + " 次提醒";
+        long deadline = row.item.endMillis(zone);
+        boolean countingDown = deadline > now;
+        String timing = countingDown ? "倒數（負值為超時）" : "已超時";
         Intent dismissIntent = new Intent(context, ReminderReceiver.class).setAction(DISMISS)
                 .setData(data("dismiss", row).buildUpon().appendPath(Integer.toString(attempt)).build())
                 .putExtra(ID, row.id).putExtra(REVISION, row.revision).putExtra(ATTEMPT, attempt);
@@ -235,9 +238,13 @@ final class Reminders {
         Notification.Builder builder = new Notification.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("現在要做｜" + row.item.title)
-                .setContentText(row.item.range() + attemptLabel)
-                .setStyle(new Notification.BigTextStyle().bigText(row.item.title + "\n" + row.item.range()
-                        + attemptLabel))
+                .setContentText(timing + attemptLabel)
+                .setStyle(new Notification.BigTextStyle().bigText(row.item.range() + "\n" + timing + attemptLabel))
+                .setColor(ReminderCountdown.phase(deadline - now).accent)
+                .setWhen(deadline)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(countingDown)
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(open)
