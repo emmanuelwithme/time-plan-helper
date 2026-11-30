@@ -10,7 +10,9 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.SharedPreferences;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -29,6 +31,8 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -38,15 +42,30 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.TextStyle;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
-    private enum Page { QUERY, ADD, EDIT, DELETE, COMPLETE, STATS, HELP, SETTINGS }
+    private enum Page { AGENDA, ADD, STATS, HELP, SETTINGS }
+
+    private enum AgendaFilter {
+        ALL("全部"), PENDING("待辦"), DONE("已完成");
+
+        final String label;
+
+        AgendaFilter(String label) { this.label = label; }
+
+        boolean includes(PlanStore.Row row) {
+            return this == ALL || row.completed == (this == DONE);
+        }
+    }
 
     static boolean visible;
-    private Page page = Page.QUERY;
+    private Page page = Page.AGENDA;
+    private AgendaFilter agendaFilter = AgendaFilter.ALL;
     private LocalDate day = LocalDate.now();
     private LocalDate addDay = day;
     private LocalDate statisticsDay = day;
@@ -57,19 +76,27 @@ public final class MainActivity extends Activity {
     private EditText draft;
     private PlanCardMotion cardMotion;
     private String draftText = "";
-    private float downX;
-    private float downY;
+    private ScrollView screenScroll;
+    private SwipePlanRow openSwipe;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = PlanStore.get(this);
+        SharedPreferences saved = getSharedPreferences("agenda_draft", MODE_PRIVATE);
+        draftText = saved.getString("text", "");
+        addDay = LocalDate.parse(saved.getString("date", day.toString()));
         if (state != null) {
-            page = Page.valueOf(state.getString("page", "QUERY"));
+            try {
+                page = Page.valueOf(state.getString("page", "AGENDA"));
+            } catch (IllegalArgumentException ignored) {
+                page = Page.AGENDA;
+            }
+            agendaFilter = AgendaFilter.valueOf(state.getString("agendaFilter", AgendaFilter.ALL.name()));
             day = LocalDate.parse(state.getString("day", day.toString()));
             addDay = LocalDate.parse(state.getString("addDay", day.toString()));
             statisticsDay = LocalDate.parse(state.getString("statisticsDay", statisticsDay.toString()));
             statisticsPeriod = ScorePeriod.valueOf(state.getString("statisticsPeriod", statisticsPeriod.name()));
-            draftText = state.getString("draft", "");
+            draftText = state.getString("draft", draftText);
         }
         Reminders.channels(this);
         render();
@@ -83,11 +110,12 @@ public final class MainActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         Reminders.schedule(this);
-        if (page == Page.SETTINGS || page == Page.QUERY || page == Page.COMPLETE || page == Page.STATS) render();
+        if (page == Page.SETTINGS || page == Page.AGENDA || page == Page.STATS) renderKeepingScroll();
     }
 
     @Override public void onStop() {
         visible = false;
+        captureDraft();
         if (cardMotion != null) cardMotion.finish();
         super.onStop();
     }
@@ -95,11 +123,11 @@ public final class MainActivity extends Activity {
     @Override public void onSaveInstanceState(Bundle out) {
         captureDraft();
         out.putString("page", page.name());
+        out.putString("agendaFilter", agendaFilter.name());
         out.putString("day", day.toString());
         out.putString("addDay", addDay.toString());
         out.putString("statisticsDay", statisticsDay.toString());
         out.putString("statisticsPeriod", statisticsPeriod.name());
-        out.putString("draft", draftText);
         super.onSaveInstanceState(out);
     }
 
@@ -108,26 +136,26 @@ public final class MainActivity extends Activity {
             cardMotion.finish();
             return;
         }
-        if (page == Page.QUERY) super.onBackPressed();
-        else switchTo(Page.QUERY);
+        if (openSwipe != null && openSwipe.isRevealed()) closeSwipe(true);
+        else if (page == Page.AGENDA) super.onBackPressed();
+        else switchTo(page == Page.HELP ? Page.SETTINGS : Page.AGENDA);
     }
 
     private void captureDraft() {
-        if (draft != null) draftText = draft.getText().toString();
+        if (draft == null) return;
+        draftText = draft.getText().toString();
+        saveDraft();
+    }
+
+    private void saveDraft() {
+        getSharedPreferences("agenda_draft", MODE_PRIVATE).edit()
+                .putString("text", draftText).putString("date", addDay.toString()).apply();
     }
 
     private void switchTo(Page next) {
         if (next == page || cardMotion != null) return;
         captureDraft();
-        if (page == Page.ADD && !draftText.trim().isEmpty()) {
-            new AlertDialog.Builder(this).setTitle("要離開新增頁面嗎？")
-                    .setMessage("輸入的文字會保留在新增頁面，回來可以繼續編輯。")
-                    .setNegativeButton("繼續編輯", null)
-                    .setPositiveButton("離開", (d, w) -> openPage(next))
-                    .show();
-        } else {
-            openPage(next);
-        }
+        openPage(next);
     }
 
     private void openPage(Page next) {
@@ -139,6 +167,7 @@ public final class MainActivity extends Activity {
 
     private void render() {
         draft = null;
+        openSwipe = null;
         setVolumeControlStream(page == Page.SETTINGS ? AudioManager.STREAM_ALARM
                 : AudioManager.USE_DEFAULT_STREAM_TYPE);
         root = Ui.column(this);
@@ -149,148 +178,267 @@ public final class MainActivity extends Activity {
         root.addView(topInset, new LinearLayout.LayoutParams(-1, 0));
 
         LinearLayout header = Ui.row(this);
-        Ui.pad(header, 22, 12, 20, 14);
-        header.setBackgroundColor(Ui.GREEN);
-        String appName = getApplicationInfo().loadLabel(getPackageManager()).toString();
-        TextView name = Ui.text(this, appName, 22, Ui.WHITE, true);
-        header.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView setup = Ui.button(this, page == Page.SETTINGS ? "返回" : "設定",
-                Ui.LIME, 0xFF286457, 14);
-        setup.setOnClickListener(v -> switchTo(page == Page.SETTINGS ? Page.QUERY : Page.SETTINGS));
-        header.addView(setup, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+        header.setBackgroundColor(Ui.WHITE);
+        Ui.pad(header, 18, 8, 18, 8);
+        if (page == Page.ADD || page == Page.HELP) {
+            ImageButton back = Ui.navigationArrow(this, true);
+            back.setContentDescription("返回");
+            back.setOnClickListener(v -> switchTo(page == Page.HELP ? Page.SETTINGS : Page.AGENDA));
+            header.addView(back, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
+            TextView title = Ui.text(this, page == Page.ADD ? "貼上行程" : "操作說明", 20, Ui.INK, true);
+            Ui.pad(title, 12, 0, 0, 0);
+            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        } else {
+            String name = getApplicationInfo().loadLabel(getPackageManager()).toString();
+            String title = page == Page.AGENDA ? name : page == Page.STATS ? "統計" : "設定";
+            TextView heading = Ui.text(this, title, 20, Ui.INK, true);
+            heading.setMinHeight(Ui.dp(this, 44));
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+            if (page == Page.SETTINGS) {
+                TextView help = Ui.button(this, "說明", Ui.GREEN, Ui.SOFT, 14);
+                help.setOnClickListener(v -> switchTo(Page.HELP));
+                header.addView(help, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+            }
+        }
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        divider(root);
 
-        if (page != Page.SETTINGS) renderMenu();
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
+        screenScroll = new ScrollView(this);
+        screenScroll.setFillViewport(true);
+        screenScroll.setClipToPadding(false);
         body = Ui.column(this);
-        Ui.pad(body, 20, 16, 20, 24);
-        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        Ui.pad(body, 16, 14, 16, 18);
+        screenScroll.addView(body, new ScrollView.LayoutParams(contentWidth(), -2, Gravity.CENTER_HORIZONTAL));
+        root.addView(screenScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        if (page == Page.ADD) {
+            renderAdd();
+        } else if (page == Page.HELP) {
+            renderHelp();
+        } else {
+            if (page == Page.STATS) renderStatistics();
+            else if (page == Page.SETTINGS) renderSettings();
+            else renderAgenda();
+            renderNavigation();
+        }
 
         View bottomInset = new View(this);
+        bottomInset.setBackgroundColor(Ui.WHITE);
         root.addView(bottomInset, new LinearLayout.LayoutParams(-1, 0));
         Ui.inset(this, root, topInset, bottomInset);
-
-        if (page == Page.ADD) renderAdd();
-        else if (page == Page.SETTINGS) renderSettings();
-        else if (page == Page.STATS) renderStatistics();
-        else if (page == Page.HELP) renderHelp();
-        else renderDay();
-
         setContentView(root);
     }
 
-    private void renderMenu() {
-        LinearLayout first = Ui.row(this);
-        Ui.pad(first, 16, 10, 16, 0);
-        addMenu(first, "新增", Page.ADD);
-        addMenu(first, "修改", Page.EDIT);
-        addMenu(first, "刪除", Page.DELETE);
-        root.addView(first, new LinearLayout.LayoutParams(-1, -2));
-
-        LinearLayout second = Ui.row(this);
-        Ui.pad(second, 16, 6, 16, 0);
-        addMenu(second, "查詢", Page.QUERY);
-        addMenu(second, "完成", Page.COMPLETE);
-        addMenu(second, "統計", Page.STATS);
-        addMenu(second, "說明", Page.HELP);
-        root.addView(second, new LinearLayout.LayoutParams(-1, -2));
+    private void renderKeepingScroll() {
+        int offset = screenScroll == null ? 0 : screenScroll.getScrollY();
+        render();
+        ScrollView next = screenScroll;
+        if (offset > 0) next.post(() -> next.scrollTo(0, offset));
     }
 
-    private void addMenu(LinearLayout menu, String label, Page target) {
-        boolean selected = page == target;
-        TextView button = Ui.button(this, label, selected ? Ui.WHITE : Ui.GREEN,
-                selected ? Ui.GREEN : Ui.SOFT, 16);
-        Ui.pad(button, 4, 6, 4, 6);
-        button.setSelected(selected);
-        button.setOnClickListener(v -> switchTo(target));
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1);
+    private void divider(LinearLayout parent) {
+        View line = new View(this);
+        line.setBackgroundColor(Ui.LINE);
+        parent.addView(line, new LinearLayout.LayoutParams(-1, Ui.dp(this, 1)));
+    }
+
+    private int contentWidth() {
+        return getResources().getConfiguration().screenWidthDp > 720 ? Ui.dp(this, 680) : -1;
+    }
+
+    private void addBottomBar(LinearLayout bar) {
+        FrameLayout container = new FrameLayout(this);
+        container.setBackgroundColor(Ui.WHITE);
+        container.addView(bar, new FrameLayout.LayoutParams(contentWidth(), -2, Gravity.CENTER_HORIZONTAL));
+        root.addView(container, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void renderNavigation() {
+        divider(root);
+        LinearLayout navigation = Ui.row(this);
+        Ui.pad(navigation, 12, 4, 12, 5);
+        navigationTab(navigation, "行程", Page.AGENDA, Ui.agendaIcon(this));
+        navigationTab(navigation, "統計", Page.STATS, Ui.statisticsIcon(this));
+        navigationTab(navigation, "設定", Page.SETTINGS, Ui.settingsIcon(this));
+        addBottomBar(navigation);
+    }
+
+    private void navigationTab(LinearLayout navigation, String label, Page destination, Drawable icon) {
+        boolean active = page == destination;
+        TextView tab = Ui.button(this, label, active ? Ui.GREEN : Ui.MUTED, active ? Ui.SOFT : Ui.WHITE, 13);
+        icon.setBounds(0, 0, Ui.dp(this, 20), Ui.dp(this, 20));
+        tab.setCompoundDrawables(null, icon, null, null);
+        tab.setCompoundDrawablePadding(Ui.dp(this, 2));
+        Ui.pad(tab, 4, 5, 4, 4);
+        tab.setSelected(active);
+        tab.setOnClickListener(v -> switchTo(destination));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1);
         size.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
-        menu.addView(button, size);
+        navigation.addView(tab, size);
     }
 
-    private void renderDay() {
+    private void renderAgenda() {
         List<PlanStore.Row> rows = store.list(day);
         LinearLayout datePanel = Ui.column(this);
-        Ui.pad(datePanel, 12, 15, 12, 12);
-        datePanel.setBackground(Ui.shape(this, Ui.WHITE, 22, Ui.LINE));
-        LinearLayout controls = Ui.row(this);
-        addArrow(controls, true, "前一天", () -> setDay(day.minusDays(1)));
-        LinearLayout dateLabels = Ui.column(this);
-        dateLabels.setGravity(Gravity.CENTER);
-        TextView date = Ui.text(this, day.getMonthValue() + " 月 " + day.getDayOfMonth() + " 日", 26, Ui.INK, true);
-        date.setGravity(Gravity.CENTER);
-        dateLabels.addView(date);
+        datePanel.setBackground(Ui.shape(this, Ui.GREEN, 22, 0));
+        Ui.pad(datePanel, 12, 14, 12, 15);
+        LinearLayout dateControls = Ui.row(this);
+        addArrow(dateControls, true, "前一天", () -> setDay(day.minusDays(1)));
+        TextView date = Ui.button(this, day.getMonthValue() + " 月 " + day.getDayOfMonth() + " 日",
+                Ui.WHITE, Ui.GREEN, 23);
+        date.setContentDescription(day + "，選擇日期");
+        date.setOnClickListener(v -> chooseDate(day, this::setDay));
+        dateControls.addView(date, new LinearLayout.LayoutParams(0, -2, 1));
+        addArrow(dateControls, false, "後一天", () -> setDay(day.plusDays(1)));
+        datePanel.addView(dateControls);
         String weekday = day.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.TAIWAN);
-        TextView meta = Ui.text(this, day.getYear() + " 年  ·  " + weekday, 14, Ui.MUTED, false);
-        meta.setGravity(Gravity.CENTER);
-        dateLabels.addView(meta);
-        Ui.pad(dateLabels, 4, 4, 4, 4);
-        dateLabels.setContentDescription(day + " " + weekday + "，選擇日期");
-        dateLabels.setFocusable(true);
-        dateLabels.setOnClickListener(v -> chooseDate(day, this::setDay));
-        controls.addView(dateLabels, new LinearLayout.LayoutParams(0, -2, 1));
-        addArrow(controls, false, "後一天", () -> setDay(day.plusDays(1)));
-        datePanel.addView(controls);
-        Ui.gap(datePanel, 9);
-
-        LinearLayout shortcuts = Ui.row(this);
-        shortcuts.setGravity(Gravity.CENTER);
-        TextView picker = Ui.button(this, "選擇日期", Ui.GREEN, Ui.SOFT, 14);
-        picker.setOnClickListener(v -> chooseDate(day, this::setDay));
-        shortcuts.addView(picker, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
-        TextView today = Ui.button(this, "回今天", Ui.GREEN, Ui.CREAM, 14);
-        today.setOnClickListener(v -> setDay(LocalDate.now()));
-        LinearLayout.LayoutParams todaySize = new LinearLayout.LayoutParams(-2, Ui.dp(this, 44));
-        todaySize.leftMargin = Ui.dp(this, 8);
-        shortcuts.addView(today, todaySize);
-        datePanel.addView(shortcuts);
-        body.addView(datePanel);
-
-        Runnable refreshProgress = page == Page.COMPLETE ? addCompletionSummary(day) : null;
-        Ui.gap(body, 20);
-        String section = page == Page.EDIT ? "選擇要修改的行程"
-                : page == Page.DELETE ? "選擇要刪除的行程" : "當天行程";
-        LinearLayout heading = Ui.row(this);
-        heading.addView(Ui.text(this, section + "  ·  " + rows.size() + " 筆", 18, Ui.INK, true),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        if (page == Page.EDIT) {
-            TextView add = Ui.button(this, "新增一筆", Ui.WHITE, Ui.GREEN, 14);
-            add.setOnClickListener(v -> showItemForm(null, null));
+        TextView dateInfo = Ui.text(this, day.getYear() + " 年 · " + weekday, 13, Ui.LIME, false);
+        dateInfo.setGravity(Gravity.CENTER);
+        datePanel.addView(dateInfo, new LinearLayout.LayoutParams(-1, -2));
+        if (!day.equals(LocalDate.now())) {
+            TextView today = Ui.button(this, "回今天", Ui.LIME, Ui.DEEP, 13);
+            today.setOnClickListener(v -> setDay(LocalDate.now()));
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, Ui.dp(this, 44));
-            size.leftMargin = Ui.dp(this, 8);
-            heading.addView(add, size);
-        } else if (!rows.isEmpty() && (page == Page.QUERY || page == Page.COMPLETE)) {
-            TextView export = Ui.button(this, "匯出文字", Ui.GREEN, Ui.SOFT, 14);
-            export.setOnClickListener(v -> showExport());
-            heading.addView(export, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+            size.gravity = Gravity.CENTER_HORIZONTAL;
+            size.topMargin = Ui.dp(this, 6);
+            datePanel.addView(today, size);
         }
-        body.addView(heading);
-        Ui.gap(body, 8);
-        if (rows.isEmpty()) {
-            LinearLayout empty = Ui.column(this);
-            empty.setBackground(Ui.shape(this, Ui.WHITE, 16, Ui.LINE));
-            Ui.pad(empty, 16, 16, 16, 16);
-            empty.addView(Ui.text(this, "這一天還沒有行程", 17, Ui.MUTED, false));
-            if (page != Page.EDIT) {
-                TextView add = Ui.button(this, "新增這天的行程", Ui.GREEN, Ui.SOFT, 14);
-                add.setOnClickListener(v -> switchTo(Page.ADD));
-                Ui.gap(empty, 8);
-                empty.addView(add, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+        Ui.gap(datePanel, 10);
+        Runnable progress = agendaProgress(datePanel);
+        body.addView(datePanel);
+        Ui.gap(body, 15);
+
+        if (!rows.isEmpty()) {
+            LinearLayout filters = Ui.row(this);
+            for (AgendaFilter choice : AgendaFilter.values()) {
+                boolean selected = agendaFilter == choice;
+                TextView button = Ui.button(this, choice.label, selected ? Ui.WHITE : Ui.GREEN,
+                        selected ? Ui.GREEN : Ui.SOFT, 14);
+                button.setSelected(selected);
+                button.setOnClickListener(v -> {
+                    if (agendaFilter != choice) {
+                        agendaFilter = choice;
+                        render();
+                    }
+                });
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Ui.dp(this, 44), 1);
+                size.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
+                filters.addView(button, size);
             }
+            body.addView(filters);
+            Ui.gap(body, 9);
+        }
+
+        boolean visible = false;
+        for (PlanStore.Row row : rows) {
+            if (!agendaFilter.includes(row)) continue;
+            addAgendaRow(row, progress);
+            visible = true;
+        }
+        if (!visible) {
+            String message = rows.isEmpty() ? "這一天還沒有行程"
+                    : agendaFilter == AgendaFilter.PENDING ? "這一天沒有待辦" : "這一天還沒有完成項目";
+            LinearLayout empty = Ui.column(this);
+            empty.setBackground(Ui.shape(this, Ui.WHITE, 18, Ui.LINE));
+            Ui.pad(empty, 16, 18, 16, 18);
+            empty.addView(Ui.text(this, message, 17, Ui.INK, true));
+            if (rows.isEmpty()) empty.addView(Ui.text(this, "可新增一筆或貼上整段計畫。", 14, Ui.MUTED, false));
             body.addView(empty);
         }
-        for (PlanStore.Row row : rows) renderRow(row, refreshProgress);
 
-        if (page == Page.QUERY && missingReminderAccess()) {
-            Ui.gap(body, 18);
-            TextView setup = Ui.button(this, "設定提醒權限", Ui.GREEN, Ui.SOFT, 15);
-            setup.setOnClickListener(v -> switchTo(Page.SETTINGS));
-            body.addView(setup, new LinearLayout.LayoutParams(-1, -2));
+        if (missingReminderAccess()) {
+            Ui.gap(body, 10);
+            TextView configure = Ui.button(this, "設定提醒權限", Ui.GREEN, Ui.SOFT, 14);
+            configure.setOnClickListener(v -> switchTo(Page.SETTINGS));
+            body.addView(configure, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
         }
+        divider(root);
+        LinearLayout actions = Ui.row(this);
+        Ui.pad(actions, 16, 7, 16, 8);
+        if (!rows.isEmpty()) {
+            TextView export = Ui.button(this, "匯出文字", Ui.GREEN, Ui.SOFT, 14);
+            export.setOnClickListener(v -> {
+                closeSwipe(false);
+                showExport();
+            });
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, Ui.dp(this, 49));
+            size.setMarginEnd(Ui.dp(this, 8));
+            actions.addView(export, size);
+        }
+        TextView add = Ui.button(this, "＋ 新增行程", Ui.WHITE, Ui.GREEN, 16);
+        add.setContentDescription("新增行程");
+        add.setOnClickListener(v -> showAddOptions());
+        actions.addView(add, new LinearLayout.LayoutParams(0, Ui.dp(this, 49), 1));
+        addBottomBar(actions);
+    }
+
+    private Runnable agendaProgress(LinearLayout panel) {
+        LinearLayout status = Ui.row(this);
+        TextView count = Ui.text(this, "", 14, Ui.LIME, true);
+        status.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView score = Ui.text(this, "", 15, Ui.WHITE, true);
+        status.addView(score);
+        panel.addView(status);
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setProgressTintList(ColorStateList.valueOf(0xFFCDEB86));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF3B6D60));
+        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        panel.addView(progress, new LinearLayout.LayoutParams(-1, Ui.dp(this, 8)));
+        LocalDate selected = day;
+        PlanProgress prior = store.progress(selected.minusDays(1));
+        TextView comparison = Ui.text(this, "", 13, Ui.LIME, false);
+        Ui.pad(comparison, 0, 6, 0, 0);
+        panel.addView(comparison);
+        Runnable refresh = () -> {
+            PlanProgress state = store.progress(selected);
+            count.setText("已完成 " + state.completed + " / " + state.total);
+            score.setText(state.scoreLabel());
+            progress.setMax(Math.max(1, state.total));
+            progress.setProgress(state.completed);
+            if (prior.hasTasks() && state.hasTasks()) {
+                comparison.setText(state.changeFrom(prior, selected.equals(LocalDate.now())));
+                comparison.setVisibility(View.VISIBLE);
+            } else {
+                comparison.setVisibility(View.GONE);
+            }
+        };
+        refresh.run();
+        return refresh;
+    }
+
+    private void showAddOptions() {
+        closeSwipe(false);
+        LinearLayout options = Ui.column(this);
+        Ui.pad(options, 18, 8, 18, 16);
+        TextView bulk = Ui.button(this, "貼上整段文字", Ui.WHITE, Ui.GREEN, 16);
+        TextView single = Ui.button(this, "新增一筆", Ui.GREEN, Ui.SOFT, 16);
+        options.addView(bulk, new LinearLayout.LayoutParams(-1, Ui.dp(this, 52)));
+        Ui.gap(options, 8);
+        options.addView(single, new LinearLayout.LayoutParams(-1, Ui.dp(this, 52)));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("新增行程").setView(options)
+                .setNegativeButton("取消", null).create();
+        bulk.setOnClickListener(v -> {
+            dialog.dismiss();
+            switchTo(Page.ADD);
+        });
+        single.setOnClickListener(v -> {
+            dialog.dismiss();
+            showItemForm(null, null);
+        });
+        dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().setGravity(Gravity.BOTTOM);
+    }
+
+    private void closeSwipe(boolean animate) {
+        if (openSwipe == null) return;
+        openSwipe.close(animate);
+        openSwipe = null;
+    }
+
+    private void opened(SwipePlanRow row) {
+        if (openSwipe != row) closeSwipe(true);
+        openSwipe = row;
     }
 
     private void addArrow(LinearLayout controls, boolean left, String description, Runnable move) {
@@ -300,100 +448,151 @@ public final class MainActivity extends Activity {
         controls.addView(arrow, new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)));
     }
 
-    private void renderRow(PlanStore.Row row, Runnable refreshProgress) {
-        body.addView(planCard(row, refreshProgress), new LinearLayout.LayoutParams(-1, -2));
-        Ui.gap(body, 8);
+    private void addAgendaRow(PlanStore.Row row, Runnable progress) {
+        LinearLayout card = agendaCard();
+        LinearLayout top = Ui.row(this);
+        CheckBox check = new CheckBox(this);
+        check.setButtonTintList(ColorStateList.valueOf(Ui.GREEN));
+        check.setGravity(Gravity.CENTER);
+        top.addView(check, new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)));
+        LinearLayout labels = Ui.column(this);
+        labels.addView(Ui.text(this, row.item.title, 17, Ui.INK, true));
+        String time = row.item.range();
+        labels.addView(Ui.text(this, time, 13, Ui.GREEN, true));
+        top.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton more = Ui.iconButton(this, Ui.moreIcon(this), Ui.CREAM);
+        more.setContentDescription("更多操作：" + row.item.title);
+        more.setTooltipText("行程操作");
+        top.addView(more, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
+        card.addView(top);
+
+        LinearLayout footer = Ui.row(this);
+        footer.setClipChildren(false);
+        TextView actual = Ui.text(this, "", 13, Ui.MUTED, false);
+        Ui.pad(actual, 5, 0, 5, 0);
+        footer.addView(actual, new LinearLayout.LayoutParams(0, -2, 1));
+        CompletionBadge badge = completionBadge();
+        footer.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(footer);
+
+        LinearLayout tray = Ui.row(this);
+        int actionWidth = Ui.dp(this, 66);
+        TextView edit = Ui.button(this, "編輯", Ui.GREEN, Ui.SOFT, 13);
+        edit.setContentDescription("滑動編輯：" + row.item.title);
+        tray.addView(edit, new LinearLayout.LayoutParams(actionWidth, -1));
+        TextView delete = Ui.button(this, "刪除", Ui.RED, 0xFFF7E3DD, 13);
+        delete.setContentDescription("滑動刪除：" + row.item.title);
+        tray.addView(delete, new LinearLayout.LayoutParams(actionWidth, -1));
+        SwipePlanRow swipe = new SwipePlanRow(this, card, tray, more, actionWidth * 2, this::opened);
+        LinearLayout.LayoutParams itemSize = new LinearLayout.LayoutParams(-1, -2);
+        itemSize.bottomMargin = Ui.dp(this, 7);
+        body.addView(swipe, itemSize);
+
+        Consumer<PlanStore.Row> showState = current -> {
+            if (current == null) return;
+            check.setChecked(current.completed);
+            check.setContentDescription((current.completed ? "取消完成：" : "標記完成：") + current.item.title);
+            if (!current.completed) badge.stopMotion();
+            badge.setVisibility(current.completed ? View.VISIBLE : View.GONE);
+            footer.setVisibility(current.completed || current.actual.start != null ? View.VISIBLE : View.GONE);
+            actual.setText(current.actual.label());
+        };
+        Consumer<Boolean> update = celebrate -> {
+            PlanStore.Row saved = store.getRow(row.id);
+            showState.accept(saved);
+            progress.run();
+            if (saved == null) return;
+            if (celebrate && saved.completed) badge.play(root);
+            if (!agendaFilter.includes(saved)) {
+                Runnable remove = () -> {
+                    PlanStore.Row current = store.getRow(row.id);
+                    if (swipe.isAttachedToWindow() && current != null && !agendaFilter.includes(current)) {
+                        renderKeepingScroll();
+                    }
+                };
+                if (celebrate && saved.completed) swipe.postDelayed(remove, 1050);
+                else remove.run();
+            }
+        };
+        showState.accept(row);
+        check.setOnClickListener(v -> {
+            closeSwipe(false);
+            boolean requested = check.isChecked();
+            try {
+                store.setCompleted(row.id, requested);
+            } catch (IllegalArgumentException e) {
+                toast(e.getMessage());
+            }
+            update.accept(requested);
+        });
+
+        Runnable change = () -> {
+            closeSwipe(false);
+            PlanStore.Row latest = store.getRow(row.id);
+            if (latest != null) showItemForm(latest, card);
+        };
+        Runnable remove = () -> {
+            closeSwipe(false);
+            PlanStore.Row latest = store.getRow(row.id);
+            if (latest != null) deleteRow(latest, card);
+        };
+        edit.setOnClickListener(v -> change.run());
+        delete.setOnClickListener(v -> remove.run());
+        more.setOnClickListener(v -> {
+            closeSwipe(false);
+            PopupMenu menu = new PopupMenu(this, more);
+            menu.getMenu().add(0, 1, 0, "編輯行程");
+            menu.getMenu().add(0, 2, 1, "實際時間");
+            menu.getMenu().add(0, 3, 2, "刪除行程");
+            menu.setOnMenuItemClickListener(option -> {
+                if (option.getItemId() == 1) change.run();
+                else if (option.getItemId() == 2) showCompletionForm(row.id, () -> update.accept(false));
+                else remove.run();
+                return true;
+            });
+            menu.show();
+        });
     }
 
-    private LinearLayout planCard(PlanStore.Row row, Runnable refreshProgress) {
+    private LinearLayout agendaCard() {
+        LinearLayout card = Ui.column(this);
+        card.setBackground(Ui.shape(this, Ui.WHITE, 18, Ui.LINE));
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        Ui.pad(card, 7, 7, 8, 7);
+        return card;
+    }
+
+    private LinearLayout snapshotCard(PlanStore.Row row) {
+        LinearLayout card = agendaCard();
+        Ui.pad(card, 20, 12, 12, 12);
+        card.addView(Ui.text(this, row.item.title, 17, Ui.INK, true));
+        card.addView(Ui.text(this, row.item.range(), 13, Ui.GREEN, true));
+        if (row.completed || row.actual.start != null) card.addView(Ui.text(this, row.actual.label(), 13, Ui.MUTED, false));
+        return card;
+    }
+
+    private void renderStatisticsRow(PlanStore.Row row) {
         LinearLayout card = Ui.row(this);
         card.setBackground(Ui.shape(this, Ui.WHITE, 17, Ui.LINE));
-        Ui.pad(card, 15, 11, 12, 11);
-        if (page == Page.STATS) {
-            CheckBox mark = new CheckBox(this);
-            mark.setChecked(row.completed);
-            mark.setButtonTintList(ColorStateList.valueOf(row.completed ? Ui.GREEN : Ui.MUTED));
-            mark.setClickable(false);
-            mark.setFocusable(false);
-            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            card.addView(mark, new LinearLayout.LayoutParams(Ui.dp(this, 38), -2));
-            card.setContentDescription(row.item.title + "，" + (row.completed ? "已完成" : "尚未完成")
-                    + "，" + row.item.range());
-            card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        }
-        LinearLayout details = Ui.column(this);
-        if (page == Page.STATS) details.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        if (refreshProgress != null) {
-            card.setClipChildren(false);
-            card.setClipToPadding(false);
-            details.setClipChildren(false);
-            CheckBox completed = new CheckBox(this);
-            completed.setText(row.item.title);
-            completed.setTextColor(Ui.INK);
-            completed.setTextSize(19);
-            completed.setMinHeight(Ui.dp(this, 48));
-            completed.setButtonTintList(ColorStateList.valueOf(Ui.GREEN));
-            LinearLayout titleRow = Ui.row(this);
-            titleRow.setGravity(Gravity.TOP);
-            titleRow.setClipChildren(false);
-            titleRow.addView(completed, new LinearLayout.LayoutParams(0, -2, 1));
-            CompletionBadge badge = completionBadge();
-            titleRow.addView(badge, new LinearLayout.LayoutParams(-2, -2));
-            details.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
-            details.addView(Ui.text(this, row.item.range(), 14, Ui.GREEN, true));
-            TextView status = Ui.text(this, "", 14, Ui.MUTED, false);
-            details.addView(status);
-            Ui.gap(details, 4);
-            TextView record = Ui.button(this, "登記實際時間", Ui.GREEN, Ui.SOFT, 14);
-            details.addView(record, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
-            Consumer<PlanStore.Row> update = current -> {
-                if (current == null) return;
-                completed.setChecked(current.completed);
-                if (!current.completed) badge.stopMotion();
-                badge.setVisibility(current.completed ? View.VISIBLE : View.GONE);
-                status.setText(current.actual.label());
-                record.setText(current.actual.start == null && current.actual.end == null ? "登記實際時間" : "修改實際時間");
-                record.setContentDescription(record.getText() + "：" + row.item.title);
-            };
-            update.accept(row);
-            completed.setOnClickListener(v -> {
-                boolean completing = completed.isChecked();
-                try {
-                    store.setCompleted(row.id, completing);
-                } catch (IllegalArgumentException e) {
-                    toast(e.getMessage());
-                }
-                PlanStore.Row saved = store.getRow(row.id);
-                update.accept(saved);
-                if (completing && saved != null && saved.completed) badge.play(root);
-                refreshProgress.run();
-            });
-            record.setOnClickListener(v -> showCompletionForm(row.id, () -> {
-                update.accept(store.getRow(row.id));
-                refreshProgress.run();
-            }));
-        } else {
-            details.addView(Ui.text(this, row.item.range(), 14, Ui.GREEN, true));
-            details.addView(Ui.text(this, row.item.title, 19, Ui.INK, true));
-            if ((row.completed || row.actual.start != null) && (page == Page.QUERY || page == Page.STATS)) {
-                details.addView(Ui.text(this, row.actual.label(), 14, Ui.MUTED, false));
-            }
-        }
-        card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
-        if (page == Page.EDIT || page == Page.DELETE) {
-            boolean edit = page == Page.EDIT;
-            TextView action = Ui.button(this, edit ? "修改" : "刪除",
-                    edit ? Ui.GREEN : Ui.RED, edit ? Ui.SOFT : 0xFFF9EAE6, 14);
-            action.setContentDescription((edit ? "修改 " : "刪除 ") + row.item.title);
-            action.setOnClickListener(v -> {
-                if (edit) showItemForm(row, card);
-                else deleteRow(row, card);
-            });
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, Ui.dp(this, 48));
-            size.leftMargin = Ui.dp(this, 8);
-            card.addView(action, size);
-        }
-        return card;
+        Ui.pad(card, 10, 8, 10, 8);
+        CheckBox mark = new CheckBox(this);
+        mark.setChecked(row.completed);
+        mark.setButtonTintList(ColorStateList.valueOf(row.completed ? Ui.GREEN : Ui.MUTED));
+        mark.setClickable(false);
+        mark.setFocusable(false);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        card.addView(mark, new LinearLayout.LayoutParams(Ui.dp(this, 38), -2));
+        card.setContentDescription(row.item.title + "，" + (row.completed ? "已完成" : "尚未完成") + "，" + row.item.range());
+        card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        LinearLayout labels = Ui.column(this);
+        labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        labels.addView(Ui.text(this, row.item.range(), 14, Ui.GREEN, true));
+        labels.addView(Ui.text(this, row.item.title, 16, Ui.INK, true));
+        if (row.completed || row.actual.start != null) labels.addView(Ui.text(this, row.actual.label(), 13, Ui.MUTED, false));
+        card.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        body.addView(card);
+        Ui.gap(body, 6);
     }
 
     private CompletionBadge completionBadge() {
@@ -558,7 +757,7 @@ public final class MainActivity extends Activity {
             body.addView(Ui.text(this, "當天行程  ·  " + rows.size() + " 筆", 18, Ui.INK, true));
             Ui.gap(body, 8);
             if (rows.isEmpty()) body.addView(Ui.text(this, "這一天還沒有行程", 16, Ui.MUTED, false));
-            for (PlanStore.Row row : rows) renderRow(row, null);
+            for (PlanStore.Row row : rows) renderStatisticsRow(row);
             return;
         }
 
@@ -665,34 +864,26 @@ public final class MainActivity extends Activity {
     }
 
     private void renderHelp() {
-        body.addView(Ui.text(this, "操作說明", 27, Ui.INK, true));
-        Ui.gap(body, 10);
-        addHelpSection("新增行程",
-                "點「新增」後，可以用「複製範例」和「貼上」帶入格式，再修改自己的日期和事項。",
-                "第一行輸入日期，接著依時間順序每行寫一筆。可寫「09:00-10:00 開會」，也可只寫「14:30 買菜」。",
-                "可在事項後寫「09:05-10:10完成」，或寫「｜完成 09:05–10:10」來明確標記實際時段。冒號或分號、全形或半形都可以。",
-                "例如「23:30-00:00 喝牛奶」後接「03:30 睡覺」，兩筆會在同一頁，睡覺會在隔天 03:30 提醒。",
-                "也可以輸入「隔天 03:30 睡覺」，或在要分開的行程前另寫日期。");
-        addHelpSection("查詢日期",
-                "點「查詢」查看當天行程。用 ← 和 → 切換前後一天，點「選擇日期」可直接跳到指定日期，點「回今天」返回。");
-        addHelpSection("修改或刪除",
-                "點「修改」，選日期和行程，修改後點「儲存」。同一頁的「新增一筆」可補加行程。",
-                "新增一筆時預填 09:00 到 10:00。可修改，或清空結束時間，只留單一時間。行程是隔天才開始時可勾選「隔天開始」。",
-                "點「刪除」，選日期和行程，再確認刪除。確認後會看到卡片動畫。");
-        addHelpSection("完成時間與文字匯出",
-                "打勾會記下目前的結束時間。若是時段任務，上面一筆的結束時間會帶入實際開始；第一筆或上一筆尚無結束時間時可手動補填。",
-                "點「登記實際時間」或「修改實際時間」可分別編輯開始與結束。取消勾選會清除結束時間和自動帶入的開始，手動填寫的開始會保留。",
-                "打勾時會在卡片右上角顯示徽章。到「設定」的「完成徽章」，可以選樣式、動畫和姓名，也可以試播。",
-                "在「查詢」或「完成」選日期，點「匯出文字」再點複製圖示。出現勾號和「已複製」後，就能貼到其他 App 或貼回「新增」。",
-                "分數是已完成數除以當日總數，再乘以 100。例如 4 項完成 3 項是 75 分。前一天有分數時也會顯示差距。");
-        addHelpSection("查看統計",
-                "「日」會列出分數及當天所有行程，勾號代表已完成。要更改勾選時，請到「完成」。",
-                "「週」和「月」的圖表每格一天，「年」每格一個月，「十年」每格一年。用箭頭切換期間，或點日期跳到指定期間。",
-                "平均分計入截至今天有行程的日期。");
-        addHelpSection("設定提醒",
-                "點右上方「設定」，允許通知。如果要在鎖屏或使用其他 App 時跳出大字提醒，開啟對應權限。「鬧鐘和提醒」出現時也請開啟。",
-                "行程開始、1 分鐘後及 2 分鐘後各提醒一次。點「關閉這次提醒」可收起這一次，後續仍會照常提醒。",
-                "提醒聲和震動可各自開關。提醒聲使用手機的鬧鐘音量，可以選擇音色再按「試聽」。");
+        addHelpSection("選日期與新增",
+                "在「行程」用左右箭頭切換日期，也可以點日期跳到指定的一天。點「回今天」返回今天。",
+                "點「新增行程」，選「貼上整段文字」或「新增一筆」。新增一筆時可留空結束時間。隔天凌晨的行程可勾選「隔天開始」，會留在原本那天的清單。");
+        addHelpSection("貼上整段文字",
+                "一行寫一筆，可用「09:00-10:00 開會」或「14:30 買菜」。日期可用上方選好的日期，也可以在文字中另起一行寫日期。可複製範例來改，再預覽日期和筆數。",
+                "依時間順序輸入時，「23:30-00:00 喝牛奶」後接「03:30 睡覺」，會在同一天的頁面顯示，並在正確的凌晨提醒。也可寫「隔天 03:30 睡覺」。",
+                "事項後可寫「09:05-10:10完成」或「｜完成 09:05–10:10」記錄實際時間。冒號、分號、全形及半形都可以。");
+        addHelpSection("管理與完成行程",
+                "在卡片上向左滑，點「編輯」或「刪除」。也可以點卡片右邊的 ⋯。刪除前會跳出確認視窗。",
+                "勾選行程會記下現在的完成時間。有時段的行程也會帶入同一頁上一筆的實際結束時間，如果有記錄。",
+                "在 ⋯ 裡選「實際時間」，可分別修改開始和結束。取消勾選會清除實際結束及自動帶入的開始，並保留手動填寫的開始。",
+                "用「全部」、「待辦」、「已完成」篩選。可在「設定」的「完成徽章」選擇姓名、徽章樣式和動畫。");
+        addHelpSection("匯出與統計",
+                "選好日期後點「匯出文字」，再點複製圖示。看到勾號和「已複製」後就能貼到其他 App。",
+                "分數是完成數除以當日總數再乘以 100。統計的「日」會列出當日行程與勾選狀態，也會在有分數時比較前一天。",
+                "週圖和月圖每格一天，年圖每格一月，十年圖每格一年。可用箭頭切換期間，也可點日期跳到指定期間。各期間的平均分只計入截至今天有行程的日期。");
+        addHelpSection("提醒設定",
+                "到「設定」開啟通知及需要的提醒權限。鎖屏全螢幕提醒和顯示在其他 App 上方也可從這裡設定。",
+                "開始時、1 分鐘後及 2 分鐘後各提醒一次。關閉當次提醒後，後續提醒會按原時間出現。",
+                "聲音與震動可分別開關，聲音使用手機的鬧鐘音量。可選音色後試聽，也可試震動。");
     }
 
     private void addHelpSection(String title, String... paragraphs) {
@@ -717,75 +908,20 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (cardMotion != null) return true;
-        boolean browsing = page == Page.QUERY || page == Page.EDIT || page == Page.DELETE || page == Page.COMPLETE;
-        int bodyTop = 0;
-        if (browsing && body != null) {
-            int[] location = new int[2];
-            body.getLocationOnScreen(location);
-            bodyTop = location[1];
-        }
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            downX = event.getRawX();
-            downY = event.getRawY();
-        } else if (browsing && event.getActionMasked() == MotionEvent.ACTION_UP
-                && downY > bodyTop && downX >= Ui.dp(this, 20)
-                && downX <= root.getWidth() - Ui.dp(this, 20)) {
-            float dx = event.getRawX() - downX;
-            float dy = event.getRawY() - downY;
-            if (Math.abs(dx) > Ui.dp(this, 76) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
-                MotionEvent cancel = MotionEvent.obtain(event);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel);
-                cancel.recycle();
-                setDay(day.plusDays(dx < 0 ? 1 : -1));
-                return true;
-            }
-        }
-        return super.dispatchTouchEvent(event);
+        return cardMotion != null || super.dispatchTouchEvent(event);
     }
 
     private void renderAdd() {
-        body.addView(Ui.text(this, "新增行程", 26, Ui.INK, true));
-        body.addView(Ui.text(this, "第一行放日期，下面依時間順序寫行程。可寫單一時間或時段。", 15, Ui.MUTED, false));
-        Ui.gap(body, 12);
-
-        LinearLayout format = Ui.column(this);
-        format.setBackground(Ui.shape(this, Ui.SOFT, 16, 0));
-        Ui.pad(format, 14, 6, 14, 10);
-        LinearLayout formatHeader = Ui.row(this);
-        formatHeader.addView(Ui.text(this, "輸入範例", 14, Ui.GREEN, true),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        String example = addDay + "\n09:00-10:00 開會 09:05-10:10完成\n14:30 買菜";
-        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-        TextView copy = Ui.button(this, "複製範例", Ui.GREEN, Ui.CREAM, 14);
-        copy.setOnClickListener(v -> {
-            clipboard.setPrimaryClip(ClipData.newPlainText("行程範例", example));
-            if (Build.VERSION.SDK_INT < 33) toast("已複製範例");
-        });
-        formatHeader.addView(copy, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
-        format.addView(formatHeader);
-        TextView exampleText = Ui.text(this, example, 16, Ui.INK, false);
-        exampleText.setTextIsSelectable(true);
-        format.addView(exampleText, new LinearLayout.LayoutParams(-1, -2));
-        body.addView(format);
-        Ui.gap(body, 8);
         LinearLayout editorTools = Ui.row(this);
-        TextView pick = Ui.button(this, "選擇並填入日期", Ui.GREEN, Ui.CREAM, 14);
-        pick.setOnClickListener(v -> chooseDate(addDay, chosen -> {
+        TextView date = Ui.button(this, addDay.toString(), Ui.GREEN, Ui.SOFT, 14);
+        date.setContentDescription("選擇預設日期，" + addDay);
+        date.setOnClickListener(v -> chooseDate(addDay, chosen -> {
             addDay = chosen;
-            String value = draft.getText().toString();
-            int newline = value.indexOf('\n');
-            String first = newline < 0 ? value : value.substring(0, newline);
-            try {
-                PlanText.parseDate(first);
-                draftText = chosen + "\n" + (newline < 0 ? "" : value.substring(newline + 1));
-            } catch (IllegalArgumentException e) {
-                draftText = chosen + "\n" + value;
-            }
-            render();
+            captureDraft();
+            renderKeepingScroll();
         }));
-        editorTools.addView(pick, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+        editorTools.addView(date, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         TextView paste = Ui.button(this, "貼上", Ui.GREEN, Ui.SOFT, 14);
         paste.setOnClickListener(v -> {
             if (!clipboard.hasPrimaryClip()) {
@@ -795,40 +931,87 @@ public final class MainActivity extends Activity {
             draft.requestFocus();
             draft.onTextContextMenuItem(android.R.id.pasteAsPlainText);
         });
-        LinearLayout.LayoutParams pasteSize = new LinearLayout.LayoutParams(-2, Ui.dp(this, 44));
-        pasteSize.leftMargin = Ui.dp(this, 8);
+        LinearLayout.LayoutParams pasteSize = new LinearLayout.LayoutParams(-2, Ui.dp(this, 48));
+        pasteSize.setMarginStart(Ui.dp(this, 8));
         editorTools.addView(paste, pasteSize);
         body.addView(editorTools);
+        Ui.gap(body, 6);
+        body.addView(Ui.text(this, "一行一筆。有寫日期的行程會使用文字中的日期。", 14, Ui.MUTED, false));
+        Ui.gap(body, 9);
+
         draft = field("在這裡輸入行程", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, draftText);
         draft.setGravity(Gravity.TOP | Gravity.START);
         draft.setMinLines(6);
+        draft.setMaxLines(11);
+        draft.setVerticalScrollBarEnabled(true);
         body.addView(draft, new LinearLayout.LayoutParams(-1, -2));
 
         TextView error = Ui.text(this, "", 14, Ui.RED, false);
         error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         error.setVisibility(View.GONE);
         body.addView(error);
-        Ui.gap(body, 13);
+        Ui.gap(body, 10);
+        LinearLayout commands = Ui.row(this);
+        TextView preview = Ui.button(this, "預覽", Ui.GREEN, Ui.SOFT, 15);
         TextView save = Ui.button(this, "儲存行程", Ui.WHITE, Ui.GREEN, 16);
-        save.setOnClickListener(v -> {
-            List<PlanText.Item> plans;
-            try {
-                plans = PlanText.parse(draft.getText().toString());
-            } catch (IllegalArgumentException e) {
-                error.setText(e.getMessage());
-                error.setVisibility(View.VISIBLE);
-                error.announceForAccessibility(e.getMessage());
-                return;
-            }
-            store.add(plans, System.currentTimeMillis());
-            Reminders.schedule(this);
-            day = plans.get(0).day;
-            draftText = "";
-            openPage(Page.QUERY);
-            long completed = plans.stream().filter(item -> item.actual != null && item.actual.completed).count();
-            toast("已儲存 " + plans.size() + " 筆行程" + (completed == 0 ? "" : "，其中 " + completed + " 筆已完成"));
+        preview.setOnClickListener(v -> confirmDraft(error, true));
+        save.setOnClickListener(v -> confirmDraft(error, false));
+        LinearLayout.LayoutParams previewSize = new LinearLayout.LayoutParams(-2, Ui.dp(this, 50));
+        previewSize.setMarginEnd(Ui.dp(this, 8));
+        commands.addView(preview, previewSize);
+        commands.addView(save, new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1));
+        body.addView(commands);
+        Ui.gap(body, 16);
+
+        LinearLayout format = Ui.column(this);
+        format.setBackground(Ui.shape(this, Ui.SOFT, 16, 0));
+        Ui.pad(format, 14, 6, 14, 12);
+        LinearLayout formatHeader = Ui.row(this);
+        formatHeader.addView(Ui.text(this, "輸入範例", 14, Ui.GREEN, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        String example = addDay + "\n09:00-10:00 開會 09:05-10:10完成\n14:30 買菜";
+        TextView copy = Ui.button(this, "複製範例", Ui.GREEN, Ui.CREAM, 14);
+        copy.setOnClickListener(v -> {
+            clipboard.setPrimaryClip(ClipData.newPlainText("行程範例", example));
+            if (Build.VERSION.SDK_INT < 33) toast("已複製範例");
         });
-        body.addView(save, new LinearLayout.LayoutParams(-1, Ui.dp(this, 52)));
+        formatHeader.addView(copy, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+        format.addView(formatHeader);
+        TextView exampleText = Ui.text(this, example, 16, Ui.INK, false);
+        exampleText.setTextIsSelectable(true);
+        format.addView(exampleText);
+        body.addView(format);
+    }
+
+    private void confirmDraft(TextView error, boolean preview) {
+        List<PlanText.Item> plans;
+        try {
+            plans = PlanText.parse(draft.getText().toString(), addDay);
+        } catch (IllegalArgumentException e) {
+            error.setText(e.getMessage());
+            error.setVisibility(View.VISIBLE);
+            return;
+        }
+        error.setVisibility(View.GONE);
+        long completed = plans.stream().filter(item -> item.actual != null && item.actual.completed).count();
+        if (preview) {
+            Map<LocalDate, Integer> totals = new LinkedHashMap<>();
+            for (PlanText.Item item : plans) totals.merge(item.day, 1, Integer::sum);
+            StringBuilder message = new StringBuilder("共 ").append(plans.size()).append(" 筆行程");
+            if (completed > 0) message.append("，其中 ").append(completed).append(" 筆已完成");
+            totals.forEach((date, count) -> message.append('\n').append(date).append("　").append(count).append(" 筆"));
+            new AlertDialog.Builder(this).setTitle("匯入預覽").setMessage(message)
+                    .setPositiveButton("返回編輯", null).show();
+            return;
+        }
+        store.add(plans, System.currentTimeMillis());
+        Reminders.schedule(this);
+        day = plans.get(0).day;
+        draftText = "";
+        saveDraft();
+        agendaFilter = AgendaFilter.ALL;
+        openPage(Page.AGENDA);
+        toast("已儲存 " + plans.size() + " 筆行程" + (completed == 0 ? "" : "，其中 " + completed + " 筆已完成"));
     }
 
     private void showItemForm(PlanStore.Row row, View card) {
@@ -895,11 +1078,15 @@ public final class MainActivity extends Activity {
             Reminders.schedule(this);
             dialog.dismiss();
             if (adding) {
+                agendaFilter = AgendaFilter.ALL;
                 setDay(updated.day);
                 toast("已新增行程");
             } else {
                 PlanStore.Row saved = store.getRow(row.id);
-                if (saved != null) animateCard(card, planCard(saved, null), () -> setDay(updated.day));
+                if (saved != null) animateCard(card, snapshotCard(saved), () -> {
+                    if (day.equals(updated.day)) renderKeepingScroll();
+                    else setDay(updated.day);
+                });
                 else setDay(updated.day);
                 toast("已修改行程");
             }
@@ -926,7 +1113,7 @@ public final class MainActivity extends Activity {
                     Reminders.refreshScreens(this);
                     Reminders.schedule(this);
                     d.dismiss();
-                    animateCard(card, null, this::render);
+                    animateCard(card, null, this::renderKeepingScroll);
                     toast("已刪除行程");
                 }).show();
     }

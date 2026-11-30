@@ -103,9 +103,13 @@ final class PlanText {
     }
 
     static List<Item> parse(String input) {
+        return parse(input, null);
+    }
+
+    static List<Item> parse(String input, LocalDate defaultDay) {
         String[] lines = input.split("\\R", -1);
         List<Item> items = new ArrayList<>();
-        LocalDate day = null;
+        LocalDate day = defaultDay;
         Item previous = null;
         int header = 0;
         boolean needsItem = false;
@@ -174,7 +178,10 @@ final class PlanText {
             }
         }
         if (needsItem) throw lineError(header, "這個日期下面還沒有行程。");
-        if (items.isEmpty()) throw new IllegalArgumentException("請輸入日期和至少一筆行程。");
+        if (items.isEmpty()) {
+            throw new IllegalArgumentException(defaultDay == null
+                    ? "請輸入日期和至少一筆行程。" : "請輸入至少一筆行程。");
+        }
         return items;
     }
 

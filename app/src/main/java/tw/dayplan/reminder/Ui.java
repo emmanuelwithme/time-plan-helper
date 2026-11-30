@@ -117,6 +117,51 @@ final class Ui {
         return lineIcon(c, path, 22);
     }
 
+    static ShapeDrawable moreIcon(Context c) {
+        Path path = new Path();
+        for (int x : new int[]{5, 12, 19}) path.addCircle(x, 12, .75f, Path.Direction.CW);
+        return lineIcon(c, path, 20);
+    }
+
+    static ShapeDrawable agendaIcon(Context c) {
+        Path path = new Path();
+        path.addRoundRect(3, 4, 21, 21, 3, 3, Path.Direction.CW);
+        path.moveTo(7, 2);
+        path.lineTo(7, 6);
+        path.moveTo(17, 2);
+        path.lineTo(17, 6);
+        path.moveTo(4, 10);
+        path.lineTo(20, 10);
+        path.moveTo(8, 15);
+        path.lineTo(16, 15);
+        return lineIcon(c, path, 22);
+    }
+
+    static ShapeDrawable statisticsIcon(Context c) {
+        Path path = new Path();
+        path.moveTo(4, 3);
+        path.lineTo(4, 20);
+        path.lineTo(21, 20);
+        path.moveTo(8, 15);
+        path.lineTo(12, 10);
+        path.lineTo(16, 13);
+        path.lineTo(21, 6);
+        return lineIcon(c, path, 22);
+    }
+
+    static ShapeDrawable settingsIcon(Context c) {
+        Path path = new Path();
+        for (int y : new int[]{6, 12, 18}) {
+            int thumb = y == 12 ? 15 : 8;
+            path.moveTo(3, y);
+            path.lineTo(thumb - 2, y);
+            path.moveTo(thumb + 2, y);
+            path.lineTo(21, y);
+            path.addCircle(thumb, y, 1.35f, Path.Direction.CW);
+        }
+        return lineIcon(c, path, 22);
+    }
+
     private static ShapeDrawable lineIcon(Context c, Path path, int size) {
         ShapeDrawable icon = new ShapeDrawable(new PathShape(path, 24, 24));
         icon.setIntrinsicWidth(dp(c, size));
