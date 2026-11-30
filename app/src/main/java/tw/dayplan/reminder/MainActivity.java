@@ -145,6 +145,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onResume() {
         super.onResume();
+        CountdownNotifications.refresh(this);
         Reminders.schedule(this);
         if (pendingEditRefresh == null && cardMotion == null
                 && (page == Page.SETTINGS || page == Page.AGENDA || page == Page.STATS)) renderKeepingScroll();
@@ -1400,6 +1401,16 @@ public final class MainActivity extends Activity {
         currentCountdown.setOnCheckedChangeListener((button, enabled) ->
                 CurrentTaskNotifications.setEnabled(this, enabled));
         prefs.addView(currentCountdown);
+        Switch coloredNotifications = new Switch(this);
+        coloredNotifications.setText("彩色通知背景");
+        coloredNotifications.setTextSize(17);
+        coloredNotifications.setTextColor(Ui.INK);
+        coloredNotifications.setMinHeight(Ui.dp(this, 48));
+        coloredNotifications.setChecked(CountdownNotifications.colored(this));
+        coloredNotifications.setOnCheckedChangeListener((button, enabled) ->
+                CountdownNotifications.setColored(this, enabled));
+        prefs.addView(coloredNotifications);
+
         body.addView(prefs);
         Ui.gap(body, 18);
 

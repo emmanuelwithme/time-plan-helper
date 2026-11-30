@@ -7,7 +7,9 @@ import android.content.Intent;
 public final class ReminderReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
-        if (Reminders.FIRE.equals(action)) {
+        if (CountdownNotifications.REFRESH.equals(action)) {
+            CountdownNotifications.refresh(context);
+        } else if (Reminders.FIRE.equals(action)) {
             if (!ReminderService.start(context, false)) Reminders.deliver(context, null);
         } else if (Reminders.STOP_COUNTDOWN.equals(action)) {
             long id = intent.getLongExtra(Reminders.ID, -1);
@@ -21,6 +23,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
                 PlanStore.get(context).rebaseFirstReminders();
                 Reminders.refreshScreens(context);
             }
+            CountdownNotifications.refresh(context);
             Reminders.schedule(context);
         }
     }

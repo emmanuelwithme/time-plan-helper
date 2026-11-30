@@ -107,7 +107,8 @@ final class CurrentTaskNotifications {
         long deadline = row.item.endMillis(zone);
         String title = "進行中｜" + row.item.title;
         String range = row.item.range();
-        if (existing != null && matches(existing.extras, row, title, range, deadline, deadline > now)) {
+        if (existing != null && CountdownNotifications.hasPalette(existing)
+                && matches(existing.extras, row, title, range, deadline, deadline > now)) {
             return row.id;
         }
 
@@ -131,7 +132,7 @@ final class CurrentTaskNotifications {
                 .addAction(new Notification.Action.Builder(null, "停止倒數",
                         PendingIntent.getBroadcast(context, 0, stop, FLAGS)).build())
                 .build();
-        manager.notify(TAG, NOTICE_ID, notice);
+        CountdownNotifications.post(context, TAG, notice);
         return row.id;
     }
 

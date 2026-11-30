@@ -240,7 +240,7 @@ final class Reminders {
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(null, "停止倒數", stopAction).build());
-        context.getSystemService(NotificationManager.class).notify(countdownTag(row.id), 1, countdown.build());
+        CountdownNotifications.post(context, countdownTag(row.id), countdown.build());
     }
 
     static void updateTaskCountdown(Context context, long id) {
@@ -314,13 +314,13 @@ final class Reminders {
             stopCountdown(context, row.id);
             CurrentTaskNotifications.clearForTask(context, row.id);
         }
-        notifications.notify(tag(row.id), 1, builder.build());
+        CountdownNotifications.post(context, tag(row.id), builder.build());
     }
 
     static boolean previewCountdown(Context context) {
         if (!canShowCountdown(context)) return false;
         long now = System.currentTimeMillis();
-        context.getSystemService(NotificationManager.class).notify(PREVIEW, 1,
+        CountdownNotifications.post(context, PREVIEW,
                 CountdownNotifications.build(context, QUIET, "倒數通知測試",
                         "此通知會自動關閉", now, now + 60_000L, false).setTimeoutAfter(120_000L).build());
         return true;
