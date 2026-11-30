@@ -25,6 +25,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -68,6 +69,10 @@ public final class MainActivity extends Activity {
     static boolean visible;
     private Page page = Page.AGENDA;
     private boolean navigationExpanded;
+    private boolean tapAboveNavigation;
+    private float touchDownX;
+    private float touchDownY;
+    private int touchSlop;
     private AgendaFilter agendaFilter = AgendaFilter.ALL;
     private LocalDate day = LocalDate.now();
     private LocalDate addDay = day;
@@ -77,6 +82,7 @@ public final class MainActivity extends Activity {
     private FrameLayout animationStage;
     private LinearLayout root;
     private LinearLayout body;
+    private LinearLayout navigation;
     private EditText draft;
     private PlanCardMotion cardMotion;
     private Runnable pendingEditRefresh;
@@ -86,6 +92,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         store = PlanStore.get(this);
         SharedPreferences saved = getSharedPreferences("agenda_draft", MODE_PRIVATE);
         draftText = saved.getString("text", "");
@@ -181,6 +188,7 @@ public final class MainActivity extends Activity {
     private void render() {
         draft = null;
         openSwipe = null;
+        navigation = null;
         setVolumeControlStream(page == Page.SETTINGS ? AudioManager.STREAM_ALARM
                 : AudioManager.USE_DEFAULT_STREAM_TYPE);
         root = Ui.column(this);
@@ -265,35 +273,40 @@ public final class MainActivity extends Activity {
         return getResources().getConfiguration().screenWidthDp > 720 ? Ui.dp(this, 680) : -1;
     }
 
-    private void addBottomBar(LinearLayout bar) {
-        FrameLayout container = new FrameLayout(this);
-        container.setBackgroundColor(Ui.WHITE);
-        container.addView(bar, new FrameLayout.LayoutParams(contentWidth(), -2, Gravity.CENTER_HORIZONTAL));
-        root.addView(container, new LinearLayout.LayoutParams(-1, -2));
-    }
-
     private void renderNavigation() {
         divider(root);
-        LinearLayout navigation = Ui.row(this);
-        navigation.setGravity(Gravity.BOTTOM);
-        Ui.pad(navigation, 12, 2, 12, 2);
-        navigationTab(navigation, "行程", Page.AGENDA, Ui.agendaIcon(this));
-        navigationTab(navigation, "統計", Page.STATS, Ui.statisticsIcon(this));
-        navigationTab(navigation, "設定", Page.SETTINGS, Ui.settingsIcon(this));
-        addBottomBar(navigation);
+        navigation = Ui.row(this);
+        Ui.pad(navigation, 8, 0, 8, 0);
+        FrameLayout container = new FrameLayout(this);
+        container.setBackgroundColor(Ui.WHITE);
+        int width = getResources().getConfiguration().screenWidthDp > 360 ? Ui.dp(this, 360) : -1;
+        container.addView(navigation, new FrameLayout.LayoutParams(width, -2, Gravity.CENTER_HORIZONTAL));
+        root.addView(container, new LinearLayout.LayoutParams(-1, -2));
+        updateNavigation();
     }
 
-    private void navigationTab(LinearLayout navigation, String label, Page destination, ShapeDrawable icon) {
+    private void updateNavigation() {
+        if (navigation == null) return;
+        navigation.removeAllViews();
+        navigationTab("行程", Page.AGENDA, Ui.agendaIcon(this));
+        navigationTab("統計", Page.STATS, Ui.statisticsIcon(this));
+        navigationTab("設定", Page.SETTINGS, Ui.settingsIcon(this));
+    }
+
+    private void navigationTab(String label, Page destination, ShapeDrawable icon) {
         boolean active = page == destination;
         boolean expanded = active && navigationExpanded;
+        int iconSize = Ui.dp(this, 20);
+        icon.setIntrinsicWidth(iconSize);
+        icon.setIntrinsicHeight(iconSize);
         View tab;
         if (expanded) {
-            TextView labeled = Ui.button(this, label, Ui.GREEN, Ui.SOFT, 13);
+            TextView labeled = Ui.button(this, label, Ui.GREEN, Ui.SOFT, 12);
             labeled.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
-            labeled.setCompoundDrawablePadding(Ui.dp(this, 2));
+            labeled.setCompoundDrawablePadding(Ui.dp(this, 1));
             labeled.setIncludeFontPadding(false);
-            labeled.setMinHeight(Ui.dp(this, 60));
-            Ui.pad(labeled, 4, 6, 4, 5);
+            labeled.setMinHeight(Ui.dp(this, 52));
+            Ui.pad(labeled, 4, 4, 4, 4);
             tab = labeled;
         } else {
             tab = Ui.iconButton(this, icon, active ? Ui.SOFT : Ui.WHITE);
@@ -305,10 +318,10 @@ public final class MainActivity extends Activity {
             boolean wasExpanded = navigationExpanded;
             navigationExpanded = true;
             if (page != destination) switchTo(destination);
-            else if (!wasExpanded) renderKeepingScroll();
+            else if (!wasExpanded) updateNavigation();
         });
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, expanded ? -2 : Ui.dp(this, 48), 1);
-        size.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, expanded ? -2 : Ui.dp(this, 44), 1);
+        size.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
         navigation.addView(tab, size);
     }
 
@@ -949,7 +962,32 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        return cardMotion != null || pendingEditRefresh != null || super.dispatchTouchEvent(event);
+        if (cardMotion != null || pendingEditRefresh != null) return true;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            tapAboveNavigation = false;
+            if (navigationExpanded && navigation != null) {
+                int[] location = new int[2];
+                navigation.getLocationOnScreen(location);
+                touchDownX = event.getRawX();
+                touchDownY = event.getRawY();
+                tapAboveNavigation = touchDownY < location[1];
+            }
+        } else if (tapAboveNavigation && (action == MotionEvent.ACTION_CANCEL
+                || action == MotionEvent.ACTION_POINTER_DOWN
+                || Math.abs(event.getRawX() - touchDownX) > touchSlop
+                || Math.abs(event.getRawY() - touchDownY) > touchSlop)) {
+            tapAboveNavigation = false;
+        }
+        boolean collapse = action == MotionEvent.ACTION_UP && tapAboveNavigation;
+        boolean handled = super.dispatchTouchEvent(event);
+        if (collapse) {
+            // Let the original target receive the tap before changing the viewport height.
+            tapAboveNavigation = false;
+            navigationExpanded = false;
+            updateNavigation();
+        }
+        return handled;
     }
 
     private void renderAdd() {
