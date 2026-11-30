@@ -16,9 +16,6 @@ public final class ReminderReceiver extends BroadcastReceiver {
         } else if (CurrentTaskNotifications.STOP.equals(action)) {
             CurrentTaskNotifications.stop(context, intent.getLongExtra(Reminders.ID, -1),
                     intent.getLongExtra(Reminders.REVISION, -1));
-        } else if (Reminders.DISMISS.equals(action)) {
-            Reminders.closeAttempt(context, intent.getLongExtra(Reminders.ID, -1),
-                    intent.getLongExtra(Reminders.REVISION, -1), intent.getIntExtra(Reminders.ATTEMPT, -1));
         } else {
             if (Intent.ACTION_TIMEZONE_CHANGED.equals(action) || Intent.ACTION_TIME_CHANGED.equals(action)) {
                 PlanStore.get(context).rebaseFirstReminders();

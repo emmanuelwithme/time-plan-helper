@@ -28,11 +28,9 @@ import java.util.function.Predicate;
 final class Reminders {
     static final String FIRE = "tw.dayplan.reminder.FIRE";
     static final String STOP_COUNTDOWN = "tw.dayplan.reminder.STOP_COUNTDOWN";
-    static final String DISMISS = "tw.dayplan.reminder.DISMISS";
     static final String CHANGED = "tw.dayplan.reminder.CHANGED";
     static final String ID = "id";
     static final String REVISION = "revision";
-    static final String ATTEMPT = "attempt";
 
     static final int MAX_ATTEMPTS = 3;
     static final long INTERVAL = 60_000L;
@@ -306,14 +304,10 @@ final class Reminders {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         PendingIntent open = PendingIntent.getActivity(context, 0, screen(context, row), FLAGS);
         int attempt = row.attempts + 1;
-        Intent dismissIntent = new Intent(context, ReminderReceiver.class).setAction(DISMISS)
-                .setData(data("dismiss", row).buildUpon().appendPath(Integer.toString(attempt)).build())
-                .putExtra(ID, row.id).putExtra(REVISION, row.revision).putExtra(ATTEMPT, attempt);
-        PendingIntent dismiss = PendingIntent.getBroadcast(context, 0, dismissIntent, FLAGS);
         Notification.Builder builder = CountdownNotifications.build(context, channel, "現在要做｜" + row.item.title,
                 row.item.range() + " · 第 " + attempt + " 次提醒", now, row.item.endMillis(zone), true)
                 .setContentIntent(open)
-                .addAction(new Notification.Action.Builder(null, "關閉這次提醒", dismiss).build());
+                .addAction(new Notification.Action.Builder(null, "開啟以長按關閉", open).build());
         if (fullScreen) builder.setFullScreenIntent(open, true);
         notifications.cancel(tag(row.id), 1);
         if (notifications.areNotificationsEnabled() && canPostTo(context, channel)) {

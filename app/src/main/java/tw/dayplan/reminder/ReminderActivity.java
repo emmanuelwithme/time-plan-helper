@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -30,7 +31,6 @@ import java.util.Map;
 public final class ReminderActivity extends Activity {
     static boolean visible;
     private static final long RECENT = 6 * 60_000L;
-    private static final int BACKDROP = 0xFF191626;
     private static final int CARD = 0xFF2A233C;
     private static final int SOFT_TEXT = 0xFFE2D8F3;
     private static final int TIMER_INK = 0xFF20192E;
@@ -41,6 +41,8 @@ public final class ReminderActivity extends Activity {
     private final Runnable resumeScreenTimeout =
             () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     private long lastShown;
+    private ScrollView reminderScroll;
+    private ReminderCountdown.Phase backdropPhase;
     private final BroadcastReceiver refresh = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             render();
@@ -142,8 +144,9 @@ public final class ReminderActivity extends Activity {
         }
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BACKDROP);
         scroll.setFillViewport(true);
+        reminderScroll = scroll;
+        backdropPhase = null;
         LinearLayout body = Ui.column(this);
         body.setGravity(Gravity.CENTER_VERTICAL);
         Ui.pad(body, 19, 22, 19, 22);
@@ -153,7 +156,6 @@ public final class ReminderActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
         body.addView(label, new LinearLayout.LayoutParams(-1, -2));
         Ui.gap(body, 12);
-        ZoneId zone = ZoneId.systemDefault();
         for (PlanStore.Row row : rows.values()) {
             displayed.put(row.id, row.revision);
             LinearLayout card = Ui.column(this);
@@ -164,25 +166,23 @@ public final class ReminderActivity extends Activity {
             card.addView(title);
             card.addView(Ui.text(this, row.item.range(), 16, SOFT_TEXT, true));
             Ui.gap(card, 12);
-            TimerCard timer = new TimerCard(row.item);
+            HoldDismissButton dismiss = new HoldDismissButton(this, TIMER_INK, () -> {
+                Reminders.closeAttempt(this, row.id, row.revision, row.attempts);
+                render();
+            });
+            if (rows.size() > 1) dismiss.setContentDescription("長按關閉這次提醒：" + row.item.title);
+            TimerCard timer = new TimerCard(row.item, dismiss);
             timers.add(timer);
-            timer.update(now, zone);
             card.addView(timer.panel, new LinearLayout.LayoutParams(-1, -2));
             Ui.gap(card, 10);
             card.addView(Ui.text(this, "第 " + row.attempts + " / " + Reminders.MAX_ATTEMPTS + " 次提醒",
                     14, SOFT_TEXT, false));
             Ui.gap(card, 8);
-            TextView dismiss = Ui.button(this, "關閉這次提醒", TIMER_INK, 0xFFE6DBFF, 17);
-            if (rows.size() > 1) dismiss.setContentDescription("關閉這次提醒：" + row.item.title);
-            dismiss.setOnClickListener(v -> {
-                Reminders.closeAttempt(this, row.id, row.revision, row.attempts);
-                render();
-            });
-            dismiss.setMinHeight(Ui.dp(this, 48));
             card.addView(dismiss, new LinearLayout.LayoutParams(-1, -2));
             body.addView(card, new LinearLayout.LayoutParams(-1, -2));
             Ui.gap(body, 10);
         }
+        updateTimerViews(now);
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
         setContentView(scroll);
         if (visible) scheduleTick(now);
@@ -197,9 +197,22 @@ public final class ReminderActivity extends Activity {
     private void tick() {
         if (isFinishing() || timers.isEmpty()) return;
         long now = System.currentTimeMillis();
-        ZoneId zone = ZoneId.systemDefault();
-        for (TimerCard timer : timers) timer.update(now, zone);
+        updateTimerViews(now);
         scheduleTick(now);
+    }
+
+    private void updateTimerViews(long now) {
+        ZoneId zone = ZoneId.systemDefault();
+        ReminderCountdown.Phase mostUrgent = ReminderCountdown.Phase.REMAINING;
+        for (TimerCard timer : timers) {
+            ReminderCountdown.Phase phase = timer.update(now, zone);
+            if (phase.ordinal() > mostUrgent.ordinal()) mostUrgent = phase;
+        }
+        if (mostUrgent != backdropPhase) {
+            reminderScroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{mostUrgent.backdropTop, mostUrgent.backdropBottom}));
+            backdropPhase = mostUrgent;
+        }
     }
 
     private void scheduleTick(long now) {
@@ -211,10 +224,12 @@ public final class ReminderActivity extends Activity {
         private final TextView status = Ui.text(ReminderActivity.this, "", 18, TIMER_INK, true);
         private final TextView digits = Ui.text(ReminderActivity.this, "", 52, TIMER_INK, true);
         private final PlanText.Item item;
+        private final HoldDismissButton dismiss;
         private ReminderCountdown.Phase previousPhase;
 
-        TimerCard(PlanText.Item item) {
+        TimerCard(PlanText.Item item, HoldDismissButton dismiss) {
             this.item = item;
+            this.dismiss = dismiss;
             Ui.pad(panel, 10, 9, 10, 9);
             status.setGravity(Gravity.CENTER);
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -227,16 +242,18 @@ public final class ReminderActivity extends Activity {
             panel.addView(digits, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        void update(long now, ZoneId zone) {
+        ReminderCountdown.Phase update(long now, ZoneId zone) {
             long remaining = item.endMillis(zone) - now;
             ReminderCountdown.Phase phase = ReminderCountdown.phase(remaining);
             if (phase != previousPhase) {
                 status.setText(phase.label);
                 panel.setBackground(Ui.shape(ReminderActivity.this, phase.accent, 18, 0));
+                dismiss.setProgressColor(phase.accent);
                 previousPhase = phase;
             }
             String time = ReminderCountdown.format(remaining);
             if (!time.contentEquals(digits.getText())) digits.setText(time);
+            return phase;
         }
     }
 }

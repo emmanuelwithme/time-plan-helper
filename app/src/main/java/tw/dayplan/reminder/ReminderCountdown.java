@@ -4,17 +4,21 @@ import java.util.Locale;
 
 final class ReminderCountdown {
     enum Phase {
-        REMAINING("剩餘時間", 0xFF7EF6D3),
-        ENDING_SOON("即將到時", 0xFFFFC367),
-        DUE("時間到", 0xFFFF849E),
-        LATE("已超時", 0xFFFF849E);
+        REMAINING("剩餘時間", 0xFF7EF6D3, 0xFF176C5C, 0xFF102B34),
+        ENDING_SOON("即將到時", 0xFFFFC367, 0xFF974B15, 0xFF3A231B),
+        DUE("時間到", 0xFFFF849E, 0xFFA92B49, 0xFF3E1830),
+        LATE("已超時", 0xFFFF849E, 0xFFA92B49, 0xFF3E1830);
 
         final String label;
         final int accent;
+        final int backdropTop;
+        final int backdropBottom;
 
-        Phase(String label, int accent) {
+        Phase(String label, int accent, int backdropTop, int backdropBottom) {
             this.label = label;
             this.accent = accent;
+            this.backdropTop = backdropTop;
+            this.backdropBottom = backdropBottom;
         }
     }
 
