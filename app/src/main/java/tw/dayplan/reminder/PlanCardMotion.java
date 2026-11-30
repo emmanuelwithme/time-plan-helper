@@ -12,8 +12,8 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.animation.LinearInterpolator;
+import android.widget.FrameLayout;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +26,7 @@ final class PlanCardMotion extends View {
     private static final float DROP_START = .14f;
     private static final float IMPACT = .43f;
     private static final float FRAGMENTS_END = .88f;
-    private final ViewGroup stage;
+    private final FrameLayout stage;
     private final View original;
     private final Runnable after;
     private final Bitmap oldCard;
@@ -41,19 +41,19 @@ final class PlanCardMotion extends View {
     private float progress;
     private boolean finished;
 
-    static PlanCardMotion create(ViewGroup stage, View card, View replacement, Runnable after) {
+    static PlanCardMotion create(FrameLayout stage, View card, View previous, View replacement, Runnable after) {
         if (!ValueAnimator.areAnimatorsEnabled() || card == null || stage.getWidth() <= 0
                 || stage.getHeight() <= 0 || card.getWidth() <= 0 || card.getHeight() <= 0
                 || !card.getGlobalVisibleRect(new Rect())) return null;
-        return new PlanCardMotion(stage, card, replacement, after);
+        return new PlanCardMotion(stage, card, previous, replacement, after);
     }
 
-    private PlanCardMotion(ViewGroup stage, View card, View replacement, Runnable after) {
+    private PlanCardMotion(FrameLayout stage, View card, View previous, View replacement, Runnable after) {
         super(stage.getContext());
         this.stage = stage;
         original = card;
         this.after = after;
-        oldCard = snapshot(card);
+        oldCard = previous == null ? snapshot(card) : snapshot(previous, card.getWidth());
         int[] parent = new int[2];
         int[] position = new int[2];
         stage.getLocationOnScreen(parent);
@@ -63,10 +63,7 @@ final class PlanCardMotion extends View {
         target = new RectF(left, top, left + card.getWidth(), top + card.getHeight());
 
         if (replacement != null) {
-            replacement.measure(MeasureSpec.makeMeasureSpec(card.getWidth(), MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
-            replacement.layout(0, 0, replacement.getMeasuredWidth(), replacement.getMeasuredHeight());
-            newCard = snapshot(replacement);
+            newCard = snapshot(replacement, card.getWidth());
             newTarget = new RectF(left, top, target.right, top + replacement.getHeight());
         } else {
             newCard = null;
@@ -109,10 +106,17 @@ final class PlanCardMotion extends View {
         return bitmap;
     }
 
+    private static Bitmap snapshot(View view, int width) {
+        view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        view.layout(0, 0, width, view.getMeasuredHeight());
+        return snapshot(view);
+    }
+
     void start() {
         original.setVisibility(INVISIBLE);
+        stage.addView(this, new FrameLayout.LayoutParams(-1, -1));
         layout(0, 0, stage.getWidth(), stage.getHeight());
-        stage.getOverlay().add(this);
         animator.start();
     }
 
@@ -120,7 +124,7 @@ final class PlanCardMotion extends View {
         if (finished) return;
         finished = true;
         animator.cancel();
-        stage.getOverlay().remove(this);
+        stage.removeView(this);
         original.setVisibility(VISIBLE);
         after.run();
     }

@@ -12,11 +12,12 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
-import android.graphics.drawable.Drawable;
+import android.graphics.drawable.ShapeDrawable;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -24,6 +25,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.CheckBox;
@@ -65,16 +67,19 @@ public final class MainActivity extends Activity {
 
     static boolean visible;
     private Page page = Page.AGENDA;
+    private boolean navigationExpanded;
     private AgendaFilter agendaFilter = AgendaFilter.ALL;
     private LocalDate day = LocalDate.now();
     private LocalDate addDay = day;
     private LocalDate statisticsDay = day;
     private ScorePeriod statisticsPeriod = ScorePeriod.WEEK;
     private PlanStore store;
+    private FrameLayout animationStage;
     private LinearLayout root;
     private LinearLayout body;
     private EditText draft;
     private PlanCardMotion cardMotion;
+    private Runnable pendingEditRefresh;
     private String draftText = "";
     private ScrollView screenScroll;
     private SwipePlanRow openSwipe;
@@ -92,6 +97,7 @@ public final class MainActivity extends Activity {
                 page = Page.AGENDA;
             }
             agendaFilter = AgendaFilter.valueOf(state.getString("agendaFilter", AgendaFilter.ALL.name()));
+            navigationExpanded = state.getBoolean("navigationExpanded");
             day = LocalDate.parse(state.getString("day", day.toString()));
             addDay = LocalDate.parse(state.getString("addDay", day.toString()));
             statisticsDay = LocalDate.parse(state.getString("statisticsDay", statisticsDay.toString()));
@@ -110,12 +116,14 @@ public final class MainActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         Reminders.schedule(this);
-        if (page == Page.SETTINGS || page == Page.AGENDA || page == Page.STATS) renderKeepingScroll();
+        if (pendingEditRefresh == null && cardMotion == null
+                && (page == Page.SETTINGS || page == Page.AGENDA || page == Page.STATS)) renderKeepingScroll();
     }
 
     @Override public void onStop() {
         visible = false;
         captureDraft();
+        if (pendingEditRefresh != null) pendingEditRefresh.run();
         if (cardMotion != null) cardMotion.finish();
         super.onStop();
     }
@@ -124,6 +132,7 @@ public final class MainActivity extends Activity {
         captureDraft();
         out.putString("page", page.name());
         out.putString("agendaFilter", agendaFilter.name());
+        out.putBoolean("navigationExpanded", navigationExpanded);
         out.putString("day", day.toString());
         out.putString("addDay", addDay.toString());
         out.putString("statisticsDay", statisticsDay.toString());
@@ -132,6 +141,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (pendingEditRefresh != null) {
+            pendingEditRefresh.run();
+            return;
+        }
         if (cardMotion != null) {
             cardMotion.finish();
             return;
@@ -153,7 +166,7 @@ public final class MainActivity extends Activity {
     }
 
     private void switchTo(Page next) {
-        if (next == page || cardMotion != null) return;
+        if (next == page || cardMotion != null || pendingEditRefresh != null) return;
         captureDraft();
         openPage(next);
     }
@@ -208,9 +221,12 @@ public final class MainActivity extends Activity {
         screenScroll.setFillViewport(true);
         screenScroll.setClipToPadding(false);
         body = Ui.column(this);
-        Ui.pad(body, 16, 14, 16, 18);
+        Ui.pad(body, 16, 14, 16, page == Page.AGENDA ? 80 : 18);
         screenScroll.addView(body, new ScrollView.LayoutParams(contentWidth(), -2, Gravity.CENTER_HORIZONTAL));
-        root.addView(screenScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout viewport = new FrameLayout(this);
+        viewport.addView(screenScroll, new FrameLayout.LayoutParams(-1, -1));
+        if (page == Page.AGENDA) addAgendaButton(viewport);
+        root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
 
         if (page == Page.ADD) {
             renderAdd();
@@ -227,7 +243,9 @@ public final class MainActivity extends Activity {
         bottomInset.setBackgroundColor(Ui.WHITE);
         root.addView(bottomInset, new LinearLayout.LayoutParams(-1, 0));
         Ui.inset(this, root, topInset, bottomInset);
-        setContentView(root);
+        animationStage = new FrameLayout(this);
+        animationStage.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(animationStage);
     }
 
     private void renderKeepingScroll() {
@@ -257,23 +275,39 @@ public final class MainActivity extends Activity {
     private void renderNavigation() {
         divider(root);
         LinearLayout navigation = Ui.row(this);
-        Ui.pad(navigation, 12, 4, 12, 5);
+        navigation.setGravity(Gravity.BOTTOM);
+        Ui.pad(navigation, 12, 2, 12, 2);
         navigationTab(navigation, "行程", Page.AGENDA, Ui.agendaIcon(this));
         navigationTab(navigation, "統計", Page.STATS, Ui.statisticsIcon(this));
         navigationTab(navigation, "設定", Page.SETTINGS, Ui.settingsIcon(this));
         addBottomBar(navigation);
     }
 
-    private void navigationTab(LinearLayout navigation, String label, Page destination, Drawable icon) {
+    private void navigationTab(LinearLayout navigation, String label, Page destination, ShapeDrawable icon) {
         boolean active = page == destination;
-        TextView tab = Ui.button(this, label, active ? Ui.GREEN : Ui.MUTED, active ? Ui.SOFT : Ui.WHITE, 13);
-        icon.setBounds(0, 0, Ui.dp(this, 20), Ui.dp(this, 20));
-        tab.setCompoundDrawables(null, icon, null, null);
-        tab.setCompoundDrawablePadding(Ui.dp(this, 2));
-        Ui.pad(tab, 4, 5, 4, 4);
+        boolean expanded = active && navigationExpanded;
+        View tab;
+        if (expanded) {
+            TextView labeled = Ui.button(this, label, Ui.GREEN, Ui.SOFT, 13);
+            labeled.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
+            labeled.setCompoundDrawablePadding(Ui.dp(this, 2));
+            labeled.setIncludeFontPadding(false);
+            labeled.setMinHeight(Ui.dp(this, 60));
+            Ui.pad(labeled, 4, 6, 4, 5);
+            tab = labeled;
+        } else {
+            tab = Ui.iconButton(this, icon, active ? Ui.SOFT : Ui.WHITE);
+            tab.setTooltipText(label);
+        }
+        tab.setContentDescription(label);
         tab.setSelected(active);
-        tab.setOnClickListener(v -> switchTo(destination));
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1);
+        tab.setOnClickListener(v -> {
+            boolean wasExpanded = navigationExpanded;
+            navigationExpanded = true;
+            if (page != destination) switchTo(destination);
+            else if (!wasExpanded) renderKeepingScroll();
+        });
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, expanded ? -2 : Ui.dp(this, 48), 1);
         size.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
         navigation.addView(tab, size);
     }
@@ -353,24 +387,30 @@ public final class MainActivity extends Activity {
             configure.setOnClickListener(v -> switchTo(Page.SETTINGS));
             body.addView(configure, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
         }
-        divider(root);
-        LinearLayout actions = Ui.row(this);
-        Ui.pad(actions, 16, 7, 16, 8);
         if (!rows.isEmpty()) {
+            Ui.gap(body, 12);
             TextView export = Ui.button(this, "匯出文字", Ui.GREEN, Ui.SOFT, 14);
             export.setOnClickListener(v -> {
                 closeSwipe(false);
                 showExport();
             });
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, Ui.dp(this, 49));
-            size.setMarginEnd(Ui.dp(this, 8));
-            actions.addView(export, size);
+            body.addView(export, new LinearLayout.LayoutParams(-1, Ui.dp(this, 48)));
         }
-        TextView add = Ui.button(this, "＋ 新增行程", Ui.WHITE, Ui.GREEN, 16);
+    }
+
+    private void addAgendaButton(FrameLayout viewport) {
+        FrameLayout aligned = new FrameLayout(this);
+        viewport.addView(aligned, new FrameLayout.LayoutParams(contentWidth(), -1, Gravity.CENTER_HORIZONTAL));
+        ImageButton add = Ui.iconButton(this, Ui.addIcon(this), Ui.GREEN);
         add.setContentDescription("新增行程");
+        add.setTooltipText("新增行程");
+        add.setElevation(Ui.dp(this, 4));
         add.setOnClickListener(v -> showAddOptions());
-        actions.addView(add, new LinearLayout.LayoutParams(0, Ui.dp(this, 49), 1));
-        addBottomBar(actions);
+        int dimension = Ui.dp(this, 56);
+        FrameLayout.LayoutParams size = new FrameLayout.LayoutParams(dimension, dimension, Gravity.BOTTOM | Gravity.END);
+        size.setMarginEnd(Ui.dp(this, 16));
+        size.bottomMargin = Ui.dp(this, 12);
+        aligned.addView(add, size);
     }
 
     private Runnable agendaProgress(LinearLayout panel) {
@@ -450,6 +490,7 @@ public final class MainActivity extends Activity {
 
     private void addAgendaRow(PlanStore.Row row, Runnable progress) {
         LinearLayout card = agendaCard();
+        card.setTag(row.id);
         LinearLayout top = Ui.row(this);
         CheckBox check = new CheckBox(this);
         check.setButtonTintList(ColorStateList.valueOf(Ui.GREEN));
@@ -866,7 +907,7 @@ public final class MainActivity extends Activity {
     private void renderHelp() {
         addHelpSection("選日期與新增",
                 "在「行程」用左右箭頭切換日期，也可以點日期跳到指定的一天。點「回今天」返回今天。",
-                "點「新增行程」，選「貼上整段文字」或「新增一筆」。新增一筆時可留空結束時間。隔天凌晨的行程可勾選「隔天開始」，會留在原本那天的清單。");
+                "點右下角的 ＋，選「貼上整段文字」或「新增一筆」。新增一筆時可留空結束時間。隔天凌晨的行程可勾選「隔天開始」，會留在原本那天的清單。");
         addHelpSection("貼上整段文字",
                 "一行寫一筆，可用「09:00-10:00 開會」或「14:30 買菜」。日期可用上方選好的日期，也可以在文字中另起一行寫日期。可複製範例來改，再預覽日期和筆數。",
                 "依時間順序輸入時，「23:30-00:00 喝牛奶」後接「03:30 睡覺」，會在同一天的頁面顯示，並在正確的凌晨提醒。也可寫「隔天 03:30 睡覺」。",
@@ -877,7 +918,7 @@ public final class MainActivity extends Activity {
                 "在 ⋯ 裡選「實際時間」，可分別修改開始和結束。取消勾選會清除實際結束及自動帶入的開始，並保留手動填寫的開始。",
                 "用「全部」、「待辦」、「已完成」篩選。可在「設定」的「完成徽章」選擇姓名、徽章樣式和動畫。");
         addHelpSection("匯出與統計",
-                "選好日期後點「匯出文字」，再點複製圖示。看到勾號和「已複製」後就能貼到其他 App。",
+                "選好日期後滑到行程清單最下方，點「匯出文字」，再點複製圖示。跨午夜的時間會寫成「23:30-00:00」。",
                 "分數是完成數除以當日總數再乘以 100。統計的「日」會列出當日行程與勾選狀態，也會在有分數時比較前一天。",
                 "週圖和月圖每格一天，年圖每格一月，十年圖每格一年。可用箭頭切換期間，也可點日期跳到指定期間。各期間的平均分只計入截至今天有行程的日期。");
         addHelpSection("提醒設定",
@@ -908,7 +949,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        return cardMotion != null || super.dispatchTouchEvent(event);
+        return cardMotion != null || pendingEditRefresh != null || super.dispatchTouchEvent(event);
     }
 
     private void renderAdd() {
@@ -1076,19 +1117,22 @@ public final class MainActivity extends Activity {
                 Reminders.refreshScreens(this);
             }
             Reminders.schedule(this);
-            dialog.dismiss();
             if (adding) {
+                dialog.dismiss();
                 agendaFilter = AgendaFilter.ALL;
                 setDay(updated.day);
                 toast("已新增行程");
             } else {
                 PlanStore.Row saved = store.getRow(row.id);
-                if (saved != null) animateCard(card, snapshotCard(saved), () -> {
+                Runnable refresh = () -> {
                     if (day.equals(updated.day)) renderKeepingScroll();
                     else setDay(updated.day);
-                });
-                else setDay(updated.day);
-                toast("已修改行程");
+                    toast("已修改行程");
+                };
+                keyboardOff(dialog.getCurrentFocus() != null ? dialog.getCurrentFocus() : title);
+                dialog.dismiss();
+                if (saved == null) refresh.run();
+                else playEditWhenVisible(row, saved, card, refresh);
             }
         }));
         title.setOnEditorActionListener((view, actionId, event) -> {
@@ -1119,7 +1163,11 @@ public final class MainActivity extends Activity {
     }
 
     private void animateCard(View card, View replacement, Runnable after) {
-        PlanCardMotion motion = PlanCardMotion.create(root, card, replacement, () -> {
+        animateCard(card, null, replacement, after);
+    }
+
+    private void animateCard(View card, View previous, View replacement, Runnable after) {
+        PlanCardMotion motion = PlanCardMotion.create(animationStage, card, previous, replacement, () -> {
             cardMotion = null;
             after.run();
         });
@@ -1129,6 +1177,52 @@ public final class MainActivity extends Activity {
             cardMotion = motion;
             motion.start();
         }
+    }
+
+    private void playEditWhenVisible(PlanStore.Row original, PlanStore.Row saved, View editingCard, Runnable after) {
+        FrameLayout stage = animationStage;
+        if (!visible || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            after.run();
+            return;
+        }
+        Runnable refresh = () -> {
+            pendingEditRefresh = null;
+            after.run();
+        };
+        pendingEditRefresh = refresh;
+        long deadline = SystemClock.uptimeMillis() + 800;
+        stage.postOnAnimation(new Runnable() {
+            @Override public void run() {
+                if (pendingEditRefresh != refresh) return;
+                // The dialog is gone, but Android can still be restoring the agenda's window and viewport.
+                WindowInsets insets = stage.getRootWindowInsets();
+                boolean keyboardShowing = Build.VERSION.SDK_INT >= 30 && insets != null
+                        && insets.isVisible(WindowInsets.Type.ime());
+                if (!stage.hasWindowFocus() || keyboardShowing || screenScroll.isLayoutRequested()) {
+                    if (SystemClock.uptimeMillis() < deadline) {
+                        stage.postDelayed(this, 24);
+                        return;
+                    }
+                    if (!stage.hasWindowFocus()) {
+                        refresh.run();
+                        return;
+                    }
+                }
+                View card = body.findViewWithTag(original.id);
+                if (card == null) {
+                    refresh.run();
+                    return;
+                }
+                Rect bounds = new Rect(0, 0, card.getWidth(), card.getHeight());
+                Rect shown = new Rect();
+                if (!card.getLocalVisibleRect(shown) || !shown.contains(bounds)) {
+                    card.requestRectangleOnScreen(bounds, true);
+                }
+                pendingEditRefresh = null;
+                View previous = card == editingCard ? null : snapshotCard(original);
+                animateCard(card, previous, snapshotCard(saved), after);
+            }
+        });
     }
 
     private void chooseDate(LocalDate initial, Consumer<LocalDate> onChosen) {

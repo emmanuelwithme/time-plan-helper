@@ -117,6 +117,17 @@ final class Ui {
         return lineIcon(c, path, 22);
     }
 
+    static ShapeDrawable addIcon(Context c) {
+        Path path = new Path();
+        path.moveTo(5, 12);
+        path.lineTo(19, 12);
+        path.moveTo(12, 5);
+        path.lineTo(12, 19);
+        ShapeDrawable icon = lineIcon(c, path, 27);
+        icon.setTint(WHITE);
+        return icon;
+    }
+
     static ShapeDrawable moreIcon(Context c) {
         Path path = new Path();
         for (int x : new int[]{5, 12, 19}) path.addCircle(x, 12, .75f, Path.Direction.CW);
