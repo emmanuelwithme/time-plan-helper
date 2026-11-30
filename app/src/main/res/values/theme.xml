@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">時間計劃小幫手</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#176253</item>
+        <item name="android:windowBackground">#F5F5EE</item>
+        <item name="android:statusBarColor">#174C41</item>
+        <item name="android:navigationBarColor">#F5F5EE</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="ReminderTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#123E35</item>
+        <item name="android:statusBarColor">#123E35</item>
+        <item name="android:navigationBarColor">#123E35</item>
+        <item name="android:colorAccent">#DEF3CB</item>
+    </style>
+</resources>
