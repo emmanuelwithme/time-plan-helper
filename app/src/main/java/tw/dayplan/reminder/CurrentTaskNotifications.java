@@ -78,7 +78,7 @@ final class CurrentTaskNotifications {
         PlanStore.Row row = store.currentTaskAt(now, zone);
         if (row == null && previousId > 0) {
             PlanStore.Row previous = store.getRow(previousId);
-            if (previous != null && !previous.completed && previous.revision == previousRevision
+            if (previous != null && !previous.completed && previous.item.hasPlannedStart() && previous.revision == previousRevision
                     && previous.item.startMillis(zone) <= now) row = previous;
         }
         if (row == null) {

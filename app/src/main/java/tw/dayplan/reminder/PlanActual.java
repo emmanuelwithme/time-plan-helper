@@ -16,6 +16,10 @@ final class PlanActual {
     private static final String CLOCK_LIKE = "[0-9]{1,2}\\s*[:;]\\s*[0-9a-zA-Z]{0,4}";
     private static final Pattern SPAN_ONLY = Pattern.compile(SPAN);
     private static final Pattern MARK_LAST = Pattern.compile(SPAN + "\\s*" + MARK);
+    private static final Pattern RECORD_FIRST = Pattern.compile("\\s*" + SPAN + "(?<before>\\s*)" + MARK
+            + "(?<gap>[\\s:、,;]*)(?<title>[^\\s:、,;].*)");
+    private static final Pattern FOLLOWING_RECORD = Pattern.compile(MARK + "[\\s、,;]*"
+            + "(?=" + SPAN + "\\s*" + MARK + "[^|]*\\S)");
     private static final Pattern DIRECTIVE = Pattern.compile(
             "^(實際開始|" + MARK + ")(?=$|[0-9\\s:=(])\\s*[:=]?\\s*(.*)$");
     private static final Pattern BARE_PREFIX = Pattern.compile(MARK + "\\s*(?<punctuation>[:=])?\\s*"
@@ -26,6 +30,8 @@ final class PlanActual {
             + "\\s*" + PlanText.RANGE + "\\s*$");
     private static final Pattern BROKEN_RANGE_SUFFIX = Pattern.compile("(?<![0-9])" + PlanText.CLOCK
             + "\\s*" + PlanText.RANGE + "\\s*" + CLOCK_LIKE + "\\s*" + MARK + "\\s*" + PUNCTUATION + "$");
+    private static final Pattern OPEN_START = Pattern.compile("(?<![0-9])(?<from>" + STAMP
+            + ")\\s*[-~〜–—−‑]\\s*$");
     private static final Pattern TITLE_CONTEXT = Pattern.compile(
             "(?:預計|預定|預約|約在|要在|目標|最晚|務必|必須|截至|不晚於|最遲|在|到|於|從)\\s*$");
     private static final Pattern DATED = Pattern.compile("(" + PlanText.DATE_SYNTAX
@@ -75,6 +81,19 @@ final class PlanActual {
         }
     }
 
+    static Annotation recordFirst(String raw, LocalDate day, int referenceMinute) {
+        Matcher record = RECORD_FIRST.matcher(PlanText.normalizeSyntax(raw));
+        if (!record.matches()) return null;
+        // Preserve planned titles such as "09:00-10:00 完成報告".
+        if (record.group("gap").isEmpty() && (record.group("to") == null || !record.group("before").isEmpty())) return null;
+        return new Annotation(raw.substring(record.start("title")), readSpan(record, day, referenceMinute));
+    }
+
+    static int followingRecord(String raw) {
+        Matcher record = FOLLOWING_RECORD.matcher(PlanText.normalizeSyntax(raw));
+        return record.find() ? record.end() : -1;
+    }
+
     static Annotation parseSuffix(String raw, LocalDate base, int plannedStart) {
         String line = PlanText.normalizeSyntax(raw);
         int pipe = line.lastIndexOf('|');
@@ -93,6 +112,15 @@ final class PlanActual {
         }
         if (BROKEN_RANGE_SUFFIX.matcher(line).find()) {
             throw new IllegalArgumentException("請檢查「完成」前面的實際結束時間。");
+        }
+        Matcher open = OPEN_START.matcher(line);
+        if (open.find()) {
+            String title = raw.substring(0, open.start());
+            String prefixText = line.substring(0, open.start()).trim();
+            if (!prefixText.isEmpty() && !TITLE_CONTEXT.matcher(prefixText).find()) {
+                LocalDateTime start = Stamp.parse(open.group("from"), base, false).on(base, plannedStart);
+                return new Annotation(title, new PlanActual(start, null, false));
+            }
         }
         return new Annotation(raw, null);
     }

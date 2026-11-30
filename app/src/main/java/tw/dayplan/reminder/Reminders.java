@@ -221,7 +221,7 @@ final class Reminders {
     }
 
     static boolean showTaskCountdown(Context context, PlanStore.Row row) {
-        if (row == null || row.completed || !canShowCountdown(context)) return false;
+        if (row == null || row.completed || !row.item.hasPlannedStart() || !canShowCountdown(context)) return false;
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         if (!hasNotice(notifications, tag(row.id))) postTaskCountdown(context, row);
         return true;

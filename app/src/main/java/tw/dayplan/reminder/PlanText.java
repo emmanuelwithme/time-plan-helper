@@ -12,7 +12,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class PlanText {
+    static final int NO_START = -1;
     static final int NO_END = -1;
+    private static final String UNSCHEDULED = "未排定";
     private static final int MIDNIGHT = 24 * 60;
     private static final DateTimeFormatter DATE = DateTimeFormatter
             .ofPattern("uuuu-M-d", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
@@ -82,11 +84,16 @@ final class PlanText {
             return end != NO_END;
         }
 
+        boolean hasPlannedStart() {
+            return start != NO_START;
+        }
+
         boolean endsNextDay() {
             return hasEnd() && (end < start || end == MIDNIGHT);
         }
 
         String range() {
+            if (!hasPlannedStart()) return UNSCHEDULED;
             String from = (startsNextDay ? "隔天 " : "") + formatTime(start);
             if (!hasEnd()) return from;
             String endDay = end < start ? (startsNextDay ? "再隔天 " : "隔天 ") : "";
@@ -94,6 +101,7 @@ final class PlanText {
         }
 
         String exportRange() {
+            if (!hasPlannedStart()) return UNSCHEDULED;
             String from = formatTime(start);
             return hasEnd() ? from + "-" + formatTime(end) : from;
         }
@@ -126,9 +134,28 @@ final class PlanText {
                 }
 
                 if (day == null) throw new IllegalArgumentException("請先輸入日期，例如 2026-12-01。");
+                if (trimmed.startsWith(UNSCHEDULED + " ")) {
+                    int first = line.indexOf(trimmed) + UNSCHEDULED.length();
+                    PlanActual.Annotation record = PlanActual.parseSuffix(original.substring(first), day, 0);
+                    items.add(unscheduled(day, record.title, record.actual));
+                    needsItem = false;
+                    continue;
+                }
+                PlanActual.Annotation record = PlanActual.recordFirst(original, day, 0);
+                if (record != null) {
+                    items.add(unscheduled(day, record.title, record.actual));
+                    needsItem = false;
+                    continue;
+                }
                 Matcher entry = START.matcher(line);
                 if (!entry.lookingAt()) {
-                    throw new IllegalArgumentException("請用「09:00 做什麼事」或「09:00-10:00 做什麼事」的格式。");
+                    record = PlanActual.parseSuffix(original, day, 0);
+                    if (record.actual == null) {
+                        throw new IllegalArgumentException("請用「09:00 做什麼事」或「未排定 事項｜完成 09:00」的格式。");
+                    }
+                    items.add(unscheduled(day, record.title, record.actual));
+                    needsItem = false;
+                    continue;
                 }
                 boolean explicitNextDay = entry.group(1) != null;
                 int start = parseTime(entry.group(2), false);
@@ -162,10 +189,20 @@ final class PlanText {
                 while (titleStart < line.length() && line.charAt(titleStart) == ' ') titleStart++;
                 if (titleStart < line.length() && ",、".indexOf(line.charAt(titleStart)) >= 0) titleStart++;
                 String title = original.substring(titleStart);
-                PlanActual.Annotation annotation = PlanActual.parseSuffix(title,
-                        startsNextDay ? day.plusDays(1) : day, start);
+                LocalDate scheduledDay = startsNextDay ? day.plusDays(1) : day;
+                int following = PlanActual.followingRecord(title);
+                PlanActual.Annotation annotation = following < 0 ? null :
+                        PlanActual.parseSuffix(title.substring(0, following), scheduledDay, start);
+                PlanActual.Annotation extra = null;
+                if (annotation != null && annotation.actual != null && annotation.actual.end != null) {
+                    LocalDateTime last = annotation.actual.end;
+                    extra = PlanActual.recordFirst(title.substring(following), last.toLocalDate(),
+                            last.getHour() * 60 + last.getMinute());
+                }
+                if (extra == null) annotation = PlanActual.parseSuffix(title, scheduledDay, start);
                 Item current = new Item(day, start, end, requireTitle(annotation.title), startsNextDay, annotation.actual);
                 items.add(current);
+                if (extra != null) items.add(unscheduled(day, extra.title, extra.actual));
                 previous = current;
                 needsItem = false;
             } catch (LineError e) {
@@ -201,10 +238,18 @@ final class PlanText {
     }
 
     static Item item(LocalDate day, String from, String to, String title, boolean startsNextDay) {
-        int start = parseTime(from, false);
+        int start = trimSpacing(from).isEmpty() ? NO_START : parseTime(from, false);
         int end = to == null || trimSpacing(to).isEmpty() ? NO_END : parseTime(to, true);
+        if (start == NO_START) {
+            if (end != NO_END) throw new IllegalArgumentException("只填計畫結束時間時，也請填計畫開始時間。");
+            return unscheduled(day, title, null);
+        }
         checkRange(start, end);
         return new Item(day, start, end, requireTitle(title), startsNextDay);
+    }
+
+    private static Item unscheduled(LocalDate day, String title, PlanActual actual) {
+        return new Item(day, NO_START, NO_END, requireTitle(title), false, actual);
     }
 
     private static void checkRange(int start, int end) {

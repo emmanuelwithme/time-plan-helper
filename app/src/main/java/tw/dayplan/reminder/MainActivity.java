@@ -626,7 +626,7 @@ public final class MainActivity extends Activity {
             menu.getMenu().add(0, 2, 1, "實際時間");
             menu.getMenu().add(0, 3, 2, "刪除行程");
             PlanStore.Row current = store.getRow(row.id);
-            if (current != null && !current.completed) {
+            if (current != null && !current.completed && current.item.hasPlannedStart()) {
                 menu.getMenu().add(0, 4, 3, "顯示任務倒數");
             }
             menu.setOnMenuItemClickListener(option -> {
@@ -958,7 +958,8 @@ public final class MainActivity extends Activity {
         addHelpSection("貼上整段文字",
                 "一行寫一筆，可用「09:00-10:00 開會」或「14:30 買菜」。日期可用上方選好的日期，也可以在文字中另起一行寫日期。可複製範例來改，再預覽日期和筆數。",
                 "依時間順序輸入時，「23:30-00:00 喝牛奶」後接「03:30 睡覺」，會在同一天的頁面顯示，並在正確的凌晨提醒。也可寫「隔天 03:30 睡覺」。",
-                "事項後可寫「09:05-10:10完成」或「｜完成 09:05–10:10」記錄實際時間。冒號、分號、全形及半形都可以。");
+                "事項後可寫「09:05-10:10完成」記錄實際時間，或寫「09:05-」先記開始。冒號、分號、全形及半形都可以。",
+                "臨時做的事可另寫「未排定 淘寶下單｜完成 19:45-22:30」，也可寫「19:45-22:30完成淘寶下單」。未排定的事項只留紀錄，不會排提醒。");
         addHelpSection("管理與完成行程",
                 "在卡片上向左滑，點「編輯」或「刪除」。也可以點卡片右邊的 ⋯。刪除前會跳出確認視窗。",
                 "勾選行程會記下現在的完成時間。有時段的行程也會帶入同一頁上一筆的實際結束時間，如果有記錄。",
@@ -1056,25 +1057,18 @@ public final class MainActivity extends Activity {
         draft = field("在這裡輸入行程", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, draftText);
         draft.setGravity(Gravity.TOP | Gravity.START);
         draft.setMinLines(6);
-        draft.setMaxLines(11);
-        draft.setVerticalScrollBarEnabled(true);
+        // Let the page scroll the entire draft so the text field and page don't compete for the same drag.
         body.addView(draft, new LinearLayout.LayoutParams(-1, -2));
-
-        TextView error = Ui.text(this, "", 14, Ui.RED, false);
-        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        error.setVisibility(View.GONE);
-        body.addView(error);
-        Ui.gap(body, 10);
-        LinearLayout commands = Ui.row(this);
-        TextView preview = Ui.button(this, "預覽", Ui.GREEN, Ui.SOFT, 15);
-        TextView save = Ui.button(this, "儲存行程", Ui.WHITE, Ui.GREEN, 16);
-        preview.setOnClickListener(v -> confirmDraft(error, true));
-        save.setOnClickListener(v -> confirmDraft(error, false));
-        LinearLayout.LayoutParams previewSize = new LinearLayout.LayoutParams(-2, Ui.dp(this, 50));
-        previewSize.setMarginEnd(Ui.dp(this, 8));
-        commands.addView(preview, previewSize);
-        commands.addView(save, new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1));
-        body.addView(commands);
+        EditText editor = draft;
+        screenScroll.setSmoothScrollingEnabled(false);
+        screenScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            // When the keyboard takes up space, keep the active line in the remaining viewport.
+            if (bottom - top < oldBottom - oldTop && editor.hasFocus()) {
+                Rect selection = new Rect();
+                editor.getFocusedRect(selection);
+                editor.requestRectangleOnScreen(selection, true);
+            }
+        });
         Ui.gap(body, 16);
 
         LinearLayout format = Ui.column(this);
@@ -1083,7 +1077,7 @@ public final class MainActivity extends Activity {
         LinearLayout formatHeader = Ui.row(this);
         formatHeader.addView(Ui.text(this, "輸入範例", 14, Ui.GREEN, true),
                 new LinearLayout.LayoutParams(0, -2, 1));
-        String example = addDay + "\n09:00-10:00 開會 09:05-10:10完成\n14:30 買菜";
+        String example = addDay + "\n09:00-10:00 開會 09:05-10:10完成\n14:30 買菜\n未排定 整理文件｜完成 16:20-16:40";
         TextView copy = Ui.button(this, "複製範例", Ui.GREEN, Ui.CREAM, 14);
         copy.setOnClickListener(v -> {
             clipboard.setPrimaryClip(ClipData.newPlainText("行程範例", example));
@@ -1095,6 +1089,28 @@ public final class MainActivity extends Activity {
         exampleText.setTextIsSelectable(true);
         format.addView(exampleText);
         body.addView(format);
+
+        divider(root);
+        LinearLayout footer = Ui.column(this);
+        Ui.pad(footer, 16, 6, 16, 6);
+        TextView error = Ui.text(this, "", 14, Ui.RED, false);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        error.setVisibility(View.GONE);
+        footer.addView(error);
+        LinearLayout commands = Ui.row(this);
+        TextView preview = Ui.button(this, "預覽", Ui.GREEN, Ui.SOFT, 15);
+        TextView save = Ui.button(this, "儲存行程", Ui.WHITE, Ui.GREEN, 16);
+        preview.setOnClickListener(v -> confirmDraft(error, true));
+        save.setOnClickListener(v -> confirmDraft(error, false));
+        LinearLayout.LayoutParams previewSize = new LinearLayout.LayoutParams(-2, Ui.dp(this, 48));
+        previewSize.setMarginEnd(Ui.dp(this, 8));
+        commands.addView(preview, previewSize);
+        commands.addView(save, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
+        footer.addView(commands);
+        FrameLayout footerBar = new FrameLayout(this);
+        footerBar.setBackgroundColor(Ui.CREAM);
+        footerBar.addView(footer, new FrameLayout.LayoutParams(contentWidth(), -2, Gravity.CENTER_HORIZONTAL));
+        root.addView(footerBar, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void confirmDraft(TextView error, boolean preview) {
@@ -1113,6 +1129,8 @@ public final class MainActivity extends Activity {
             for (PlanText.Item item : plans) totals.merge(item.day, 1, Integer::sum);
             StringBuilder message = new StringBuilder("共 ").append(plans.size()).append(" 筆行程");
             if (completed > 0) message.append("，其中 ").append(completed).append(" 筆已完成");
+            long unscheduled = plans.stream().filter(item -> !item.hasPlannedStart()).count();
+            if (unscheduled > 0) message.append("\n未排定 ").append(unscheduled).append(" 筆");
             totals.forEach((date, count) -> message.append('\n').append(date).append("　").append(count).append(" 筆"));
             new AlertDialog.Builder(this).setTitle("匯入預覽").setMessage(message)
                     .setPositiveButton("返回編輯", null).show();
@@ -1135,13 +1153,13 @@ public final class MainActivity extends Activity {
         EditText date = field("YYYY-MM-DD", InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE,
                 (adding ? day : row.item.day).toString());
         addField(form, "日期", date);
-        EditText start = field("時:分", InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME,
-                adding ? "09:00" : PlanText.formatTime(row.item.start));
+        EditText start = field("可留空", InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME,
+                adding ? "09:00" : row.item.hasPlannedStart() ? PlanText.formatTime(row.item.start) : "");
         EditText end = field("可留空", InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME,
                 adding ? "10:00" : row.item.hasEnd() ? PlanText.formatTime(row.item.end) : "");
         LinearLayout times = Ui.row(this);
         LinearLayout left = Ui.column(this);
-        addField(left, "開始時間", start);
+        addField(left, "開始時間（選填）", start);
         LinearLayout right = Ui.column(this);
         addField(right, "結束時間（選填）", end);
         LinearLayout.LayoutParams leftSize = new LinearLayout.LayoutParams(0, -2, 1);

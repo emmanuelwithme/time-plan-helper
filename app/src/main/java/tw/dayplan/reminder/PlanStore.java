@@ -136,7 +136,7 @@ final class PlanStore extends SQLiteOpenHelper {
     }
 
     List<Row> list(LocalDate day) {
-        return query("day=?", new String[]{day.toString()}, "starts_next_day, start, id");
+        return query("day=?", new String[]{day.toString()}, "start < 0, starts_next_day, start, id");
     }
 
     void setCompleted(long id, boolean completed) {
@@ -171,7 +171,7 @@ final class PlanStore extends SQLiteOpenHelper {
         // Use the same ordering as the visible list, including events after midnight and tied start times.
         String[] before = {row.item.day.toString(), row.item.startsNextDay ? "1" : "0",
                 Integer.toString(row.item.start), Long.toString(row.id)};
-        try (Cursor cursor = db.rawQuery("SELECT completed_at FROM plans WHERE day=? " +
+        try (Cursor cursor = db.rawQuery("SELECT completed_at FROM plans WHERE day=? AND start>=0 " +
                 "AND (starts_next_day, start, id) < (?, ?, ?) " +
                 "ORDER BY starts_next_day DESC, start DESC, id DESC LIMIT 1", before)) {
             return cursor.moveToFirst() ? Row.timestamp(cursor, 0) : null;
@@ -222,7 +222,7 @@ final class PlanStore extends SQLiteOpenHelper {
     Row currentTaskAt(long now, ZoneId zone) {
         LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
         // A plan on the prior page can start the next day and itself run past midnight.
-        List<Row> candidates = query("completed=0 AND day BETWEEN ? AND ?",
+        List<Row> candidates = query("completed=0 AND start>=0 AND day BETWEEN ? AND ?",
                 new String[]{today.minusDays(2).toString(), today.toString()}, "id");
         Row current = null;
         long currentStart = Long.MIN_VALUE;
@@ -313,9 +313,9 @@ final class PlanStore extends SQLiteOpenHelper {
     }
 
     private static void resetReminder(ContentValues values, PlanText.Item item, long now, ZoneId zone) {
-        long trigger = item.startMillis(zone);
+        long trigger = item.hasPlannedStart() ? item.startMillis(zone) : 0L;
         long currentMinute = now - Math.floorMod(now, 60_000L);
-        values.put("next_alarm", trigger >= currentMinute ? trigger : 0L);
+        values.put("next_alarm", item.hasPlannedStart() && trigger >= currentMinute ? trigger : 0L);
         values.put("last_alarm", 0);
         values.put("attempts", 0);
         values.put("dismissed", 0);
