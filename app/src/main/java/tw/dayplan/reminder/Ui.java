@@ -87,10 +87,40 @@ final class Ui {
         path.moveTo(shoulder, 5);
         path.lineTo(tip, 12);
         path.lineTo(shoulder, 19);
+        return iconButton(c, lineIcon(c, path, 26), SOFT);
+    }
 
+    static ShapeDrawable copyIcon(Context c) {
+        Path path = new Path();
+        path.addRoundRect(3, 7, 16, 22, 2, 2, Path.Direction.CW);
+        path.moveTo(8, 3);
+        path.lineTo(19, 3);
+        path.quadTo(21, 3, 21, 5);
+        path.lineTo(21, 17);
+        return lineIcon(c, path, 22);
+    }
+
+    static ShapeDrawable checkIcon(Context c) {
+        Path path = new Path();
+        path.moveTo(4, 12);
+        path.lineTo(9, 17);
+        path.lineTo(20, 6);
+        return lineIcon(c, path, 22);
+    }
+
+    static ShapeDrawable closeIcon(Context c) {
+        Path path = new Path();
+        path.moveTo(6, 6);
+        path.lineTo(18, 18);
+        path.moveTo(18, 6);
+        path.lineTo(6, 18);
+        return lineIcon(c, path, 22);
+    }
+
+    private static ShapeDrawable lineIcon(Context c, Path path, int size) {
         ShapeDrawable icon = new ShapeDrawable(new PathShape(path, 24, 24));
-        icon.setIntrinsicWidth(dp(c, 26));
-        icon.setIntrinsicHeight(dp(c, 26));
+        icon.setIntrinsicWidth(dp(c, size));
+        icon.setIntrinsicHeight(dp(c, size));
         Paint paint = icon.getPaint();
         paint.setAntiAlias(true);
         paint.setColor(GREEN);
@@ -98,9 +128,12 @@ final class Ui {
         paint.setStrokeWidth(2.6f);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
+        return icon;
+    }
 
+    static ImageButton iconButton(Context c, ShapeDrawable icon, int fill) {
         ImageButton button = new ImageButton(c);
-        button.setBackground(buttonBackground(c, SOFT));
+        button.setBackground(buttonBackground(c, fill));
         button.setStateListAnimator(null);
         button.setPadding(0, 0, 0, 0);
         button.setScaleType(ImageView.ScaleType.CENTER);

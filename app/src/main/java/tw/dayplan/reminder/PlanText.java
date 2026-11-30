@@ -87,10 +87,18 @@ final class PlanText {
         }
 
         String range() {
+            return range(" – ");
+        }
+
+        String exportRange() {
+            return range("-");
+        }
+
+        private String range(String separator) {
             String from = (startsNextDay ? "隔天 " : "") + formatTime(start);
             if (!hasEnd()) return from;
             String endDay = end < start ? (startsNextDay ? "再隔天 " : "隔天 ") : "";
-            return from + " – " + endDay + formatTime(end);
+            return from + separator + endDay + formatTime(end);
         }
     }
 

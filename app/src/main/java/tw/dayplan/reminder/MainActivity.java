@@ -1,7 +1,6 @@
 package tw.dayplan.reminder;
 
 import android.Manifest;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
@@ -11,6 +10,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -18,16 +18,16 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.animation.OvershootInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -337,7 +337,7 @@ public final class MainActivity extends Activity {
             titleRow.setGravity(Gravity.TOP);
             titleRow.setClipChildren(false);
             titleRow.addView(completed, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView badge = completionBadge();
+            CompletionBadge badge = completionBadge();
             titleRow.addView(badge, new LinearLayout.LayoutParams(-2, -2));
             details.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
             details.addView(Ui.text(this, row.item.range(), 14, Ui.GREEN, true));
@@ -349,7 +349,7 @@ public final class MainActivity extends Activity {
             Consumer<PlanStore.Row> update = current -> {
                 if (current == null) return;
                 completed.setChecked(current.completed);
-                if (!current.completed) badge.animate().cancel();
+                if (!current.completed) badge.stopMotion();
                 badge.setVisibility(current.completed ? View.VISIBLE : View.GONE);
                 status.setText(current.actual.label());
                 record.setText(current.actual.start == null && current.actual.end == null ? "登記實際時間" : "修改實際時間");
@@ -365,7 +365,7 @@ public final class MainActivity extends Activity {
                 }
                 PlanStore.Row saved = store.getRow(row.id);
                 update.accept(saved);
-                if (completing && saved != null && saved.completed) stamp(badge);
+                if (completing && saved != null && saved.completed) badge.play(root);
                 refreshProgress.run();
             });
             record.setOnClickListener(v -> showCompletionForm(row.id, () -> {
@@ -396,38 +396,9 @@ public final class MainActivity extends Activity {
         return card;
     }
 
-    private TextView completionBadge() {
+    private CompletionBadge completionBadge() {
         String name = badgeName();
-        String label = name.isEmpty() ? "你好棒！" : name + " 好棒！";
-        TextView badge = Ui.text(this, label, 16, 0xFFFFF4CE, true);
-        badge.setBackground(new CompletionMedal());
-        badge.setGravity(Gravity.CENTER);
-        badge.setMinWidth(Ui.dp(this, 128));
-        badge.setMaxWidth(Ui.dp(this, 152));
-        badge.setMinHeight(Ui.dp(this, 84));
-        badge.setMaxLines(2);
-        badge.setEllipsize(TextUtils.TruncateAt.END);
-        badge.setContentDescription(label);
-        Ui.pad(badge, 18, 28, 18, 17);
-        badge.setRotation(-7f);
-        return badge;
-    }
-
-    private void stamp(TextView badge) {
-        badge.animate().cancel();
-        badge.setAlpha(1f);
-        badge.setScaleX(1f);
-        badge.setScaleY(1f);
-        badge.setTranslationY(0f);
-        badge.setRotation(-7f);
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
-        badge.setAlpha(.25f);
-        badge.setScaleX(1.25f);
-        badge.setScaleY(1.25f);
-        badge.setTranslationY(-Ui.dp(this, 11));
-        badge.setRotation(-19f);
-        badge.animate().alpha(1f).scaleX(1f).scaleY(1f).rotation(-7f).translationY(0f)
-                .setDuration(450).setInterpolator(new OvershootInterpolator(1.45f)).start();
+        return new CompletionBadge(this, name.isEmpty() ? "你好棒！" : name + " 好棒！");
     }
 
     private void showCompletionForm(long id, Runnable onSaved) {
@@ -499,8 +470,8 @@ public final class MainActivity extends Activity {
     private void showExport() {
         StringBuilder text = new StringBuilder(day.toString());
         for (PlanStore.Row row : store.list(day)) {
-            text.append('\n').append(row.item.range()).append(' ').append(row.item.title)
-                    .append("｜").append(row.actual.exportLabel(row.item));
+            text.append('\n').append(row.item.exportRange()).append(' ').append(row.item.title)
+                    .append("｜").append(row.actual.exportLabel());
         }
         String report = text.toString();
         TextView preview = Ui.text(this, report, 16, Ui.INK, false);
@@ -508,12 +479,34 @@ public final class MainActivity extends Activity {
         Ui.pad(preview, 20, 8, 20, 8);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(preview);
-        new AlertDialog.Builder(this).setTitle("匯出當天行程").setView(scroll)
-                .setNegativeButton("關閉", null).setPositiveButton("複製全文", (d, w) -> {
-                    ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-                    clipboard.setPrimaryClip(ClipData.newPlainText("行程與完成時間", report));
-                    if (Build.VERSION.SDK_INT < 33) toast("已複製行程與完成時間");
-                }).show();
+        LinearLayout content = Ui.column(this);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
+        LinearLayout actions = Ui.row(this);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        Ui.pad(actions, 16, 8, 16, 12);
+        int size = Ui.dp(this, 48);
+        ImageButton close = Ui.iconButton(this, Ui.closeIcon(this), Ui.CREAM);
+        close.setContentDescription("關閉");
+        close.setTooltipText("關閉");
+        actions.addView(close, new LinearLayout.LayoutParams(size, size));
+        ImageButton copy = Ui.iconButton(this, Ui.copyIcon(this), Ui.SOFT);
+        copy.setContentDescription("複製全文");
+        copy.setTooltipText("複製全文");
+        LinearLayout.LayoutParams copySize = new LinearLayout.LayoutParams(size, size);
+        copySize.setMarginStart(Ui.dp(this, 10));
+        actions.addView(copy, copySize);
+        content.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("匯出當天行程").setView(content).create();
+        close.setOnClickListener(v -> dialog.dismiss());
+        copy.setOnClickListener(v -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            clipboard.setPrimaryClip(ClipData.newPlainText("行程與完成時間", report));
+            copy.setImageDrawable(Ui.checkIcon(this));
+            copy.setContentDescription("已複製，按下可重新複製全文");
+            toast("已複製");
+        });
+        dialog.show();
     }
 
     private Runnable addCompletionSummary(LocalDate selectedDay) {
@@ -689,8 +682,8 @@ public final class MainActivity extends Activity {
         addHelpSection("完成時間與文字匯出",
                 "打勾會記下目前的結束時間。若是時段任務，上面一筆的結束時間會帶入實際開始；第一筆或上一筆尚無結束時間時可手動補填。",
                 "點「登記實際時間」或「修改實際時間」可分別編輯開始與結束。取消勾選會清除結束時間和自動帶入的開始，手動填寫的開始會保留。",
-                "打勾時會在卡片右上角蓋章，到「設定 → 設定徽章姓名」可以改名字。",
-                "在「查詢」或「完成」選日期，點「匯出文字」再點「複製全文」，可以貼到其他 App，也可以貼回「新增」。",
+                "打勾時會在卡片右上角顯示徽章。到「設定」的「完成徽章」，可以選樣式、動畫和姓名，也可以試播。",
+                "在「查詢」或「完成」選日期，點「匯出文字」再點複製圖示。出現勾號和「已複製」後，就能貼到其他 App 或貼回「新增」。",
                 "分數是已完成數除以當日總數，再乘以 100。例如 4 項完成 3 項是 75 分。前一天有分數時也會顯示差距。");
         addHelpSection("查看統計",
                 "「日」會列出分數及當天所有行程，勾號代表已完成。要更改勾選時，請到「完成」。",
@@ -1045,17 +1038,7 @@ public final class MainActivity extends Activity {
         body.addView(prefs);
         Ui.gap(body, 18);
 
-        LinearLayout badgePanel = Ui.column(this);
-        badgePanel.setBackground(Ui.shape(this, Ui.WHITE, 18, Ui.LINE));
-        Ui.pad(badgePanel, 15, 10, 15, 12);
-        badgePanel.addView(Ui.text(this, "完成徽章", 18, Ui.INK, true));
-        Ui.gap(badgePanel, 7);
-        TextView editName = Ui.button(this, "設定徽章姓名", Ui.GREEN, Ui.SOFT, 14);
-        editName.setOnClickListener(v -> editBadgeName());
-        badgePanel.addView(completionBadge(), new LinearLayout.LayoutParams(-2, -2));
-        Ui.gap(badgePanel, 7);
-        badgePanel.addView(editName, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
-        body.addView(badgePanel);
+        renderBadgeSettings();
         Ui.gap(body, 18);
 
         body.addView(Ui.text(this, "Android 權限", 18, Ui.INK, true));
@@ -1086,11 +1069,73 @@ public final class MainActivity extends Activity {
                 () -> launchSetting(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri())));
     }
 
+    private void renderBadgeSettings() {
+        LinearLayout panel = Ui.column(this);
+        panel.setBackground(Ui.shape(this, Ui.WHITE, 18, Ui.LINE));
+        Ui.pad(panel, 15, 10, 15, 12);
+        panel.addView(Ui.text(this, "完成徽章", 18, Ui.INK, true));
+        FrameLayout preview = new FrameLayout(this);
+        preview.setMinimumHeight(Ui.dp(this, 126));
+        panel.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView style = Ui.button(this, "", Ui.GREEN, Ui.SOFT, 14);
+        TextView animation = Ui.button(this, "", Ui.GREEN, Ui.SOFT, 14);
+        Runnable refresh = () -> {
+            style.setText("徽章樣式：" + CompletionBadge.selectedStyle(this).label);
+            animation.setText("徽章動畫：" + CompletionBadge.selectedAnimation(this).label);
+            preview.removeAllViews();
+            preview.addView(completionBadge(), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        };
+        refresh.run();
+
+        style.setOnClickListener(v -> {
+            CompletionBadge.Style[] choices = CompletionBadge.Style.values();
+            String[] labels = new String[choices.length];
+            for (int i = 0; i < choices.length; i++) labels[i] = choices[i].label;
+            new AlertDialog.Builder(this).setTitle("選擇徽章樣式")
+                    .setSingleChoiceItems(labels, CompletionBadge.selectedStyle(this).ordinal(), (dialog, index) -> {
+                        CompletionBadge.saveStyle(this, choices[index]);
+                        refresh.run();
+                        dialog.dismiss();
+                    }).setNegativeButton("取消", null).show();
+        });
+        animation.setOnClickListener(v -> {
+            CompletionBadge.Animation[] choices = CompletionBadge.Animation.values();
+            String[] labels = new String[choices.length];
+            for (int i = 0; i < choices.length; i++) labels[i] = choices[i].label;
+            new AlertDialog.Builder(this).setTitle("選擇徽章動畫")
+                    .setSingleChoiceItems(labels, CompletionBadge.selectedAnimation(this).ordinal(), (dialog, index) -> {
+                        CompletionBadge.saveAnimation(this, choices[index]);
+                        refresh.run();
+                        dialog.dismiss();
+                    }).setNegativeButton("取消", null).show();
+        });
+        panel.addView(style, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
+        Ui.gap(panel, 7);
+        panel.addView(animation, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
+        Ui.gap(panel, 7);
+
+        LinearLayout actions = Ui.row(this);
+        TextView editName = Ui.button(this, "設定徽章姓名", Ui.GREEN, Ui.CREAM, 14);
+        editName.setOnClickListener(v -> editBadgeName(refresh));
+        actions.addView(editName, new LinearLayout.LayoutParams(0, Ui.dp(this, 44), 1));
+        TextView tryAnimation = Ui.button(this, "試播動畫", Ui.GREEN, Ui.SOFT, 14);
+        tryAnimation.setOnClickListener(v -> {
+            preview.requestRectangleOnScreen(new Rect(0, 0, preview.getWidth(), preview.getHeight()), true);
+            ((CompletionBadge) preview.getChildAt(0)).play(root);
+        });
+        LinearLayout.LayoutParams previewSize = new LinearLayout.LayoutParams(0, Ui.dp(this, 44), 1);
+        previewSize.setMarginStart(Ui.dp(this, 8));
+        actions.addView(tryAnimation, previewSize);
+        panel.addView(actions);
+        body.addView(panel);
+    }
+
     private String badgeName() {
         return getSharedPreferences("settings", MODE_PRIVATE).getString("badge_name", "");
     }
 
-    private void editBadgeName() {
+    private void editBadgeName(Runnable afterSave) {
         LinearLayout form = Ui.column(this);
         Ui.pad(form, 22, 10, 22, 7);
         EditText name = field("留空時顯示「你好棒！」", InputType.TYPE_CLASS_TEXT, badgeName());
@@ -1101,7 +1146,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("取消", null).setPositiveButton("儲存", (d, w) -> {
                     getSharedPreferences("settings", MODE_PRIVATE).edit()
                             .putString("badge_name", PlanText.trimSpacing(name.getText().toString())).apply();
-                    render();
+                    afterSave.run();
                 }).show();
     }
 

@@ -2,7 +2,6 @@ package tw.dayplan.reminder;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -49,37 +48,21 @@ final class PlanActual {
 
     String label() {
         return label(start == null ? null : PlanText.formatCompletion(start),
-                end == null ? null : PlanText.formatCompletion(end));
+                end == null ? null : PlanText.formatCompletion(end), " 至 ");
     }
 
-    String exportLabel(PlanText.Item item) {
-        LocalDate base = item.startDay();
-        String from = start == null ? null : exportTime(start, base, base, item.start);
-        String to = end == null ? null : exportTime(end, base, start == null ? base : start.toLocalDate(),
-                start == null ? item.start : minuteOfDay(start));
-        return label(from, to);
+    String exportLabel() {
+        return label(start == null ? null : clock(start), end == null ? null : clock(end), "-");
     }
 
-    private String label(String from, String to) {
-        if (to != null) return "完成 " + (from == null ? "" : from + " 至 ") + to;
+    private String label(String from, String to, String separator) {
+        if (to != null) return "完成 " + (from == null ? "" : from + separator) + to;
         if (from != null) return "實際開始 " + from;
         return completed ? "已完成（未登記時間）" : "未完成";
     }
 
-    private static String exportTime(LocalDateTime stamp, LocalDate base, LocalDate fallback, int previousMinute) {
-        String time = PlanText.formatTime(minuteOfDay(stamp));
-        if (stamp.toLocalDate().equals(fallback) && !PlanText.rollsPastMidnight(previousMinute, minuteOfDay(stamp))) {
-            return time;
-        }
-        long offset = ChronoUnit.DAYS.between(base, stamp.toLocalDate());
-        if (offset == 0) return "當天 " + time;
-        if (offset == 1) return "隔天 " + time;
-        if (offset == -1) return "前一天 " + time;
-        return Math.abs(offset) + (offset > 0 ? " 天後 " : " 天前 ") + time;
-    }
-
-    private static int minuteOfDay(LocalDateTime stamp) {
-        return stamp.getHour() * 60 + stamp.getMinute();
+    private static String clock(LocalDateTime stamp) {
+        return PlanText.formatTime(stamp.getHour() * 60 + stamp.getMinute());
     }
 
     static final class Annotation {
