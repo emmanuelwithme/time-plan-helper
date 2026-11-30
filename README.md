@@ -4,7 +4,7 @@ Android 8.0 以上可安裝。行程儲存在手機本機的 SQLite 資料庫。
 
 在 GitHub 的 [Releases](https://github.com/emmanuelwithme/time-plan-helper/releases) 下載已發佈的 APK。已安裝同簽章的舊版，可直接更新並保留行程。
 
-底部導覽先顯示圖示。點選後，該頁的按鈕會展開並顯示名稱。再點畫面上方任意位置，導覽列就會收回。
+底部導覽先顯示圖示。點選後，該頁的按鈕會展開並顯示名稱。在導覽列上方點一下或滑動，導覽列就會收回。
 
 ## 輸入行程
 

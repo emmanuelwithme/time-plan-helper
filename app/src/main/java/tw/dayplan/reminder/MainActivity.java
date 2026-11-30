@@ -69,7 +69,7 @@ public final class MainActivity extends Activity {
     static boolean visible;
     private Page page = Page.AGENDA;
     private boolean navigationExpanded;
-    private boolean tapAboveNavigation;
+    private boolean touchAboveNavigation;
     private float touchDownX;
     private float touchDownY;
     private int touchSlop;
@@ -200,26 +200,26 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = Ui.row(this);
         header.setBackgroundColor(Ui.WHITE);
-        Ui.pad(header, 18, 8, 18, 8);
+        Ui.pad(header, 16, 2, 16, 2);
         if (page == Page.ADD || page == Page.HELP) {
             ImageButton back = Ui.navigationArrow(this, true);
             back.setContentDescription("返回");
             back.setOnClickListener(v -> switchTo(page == Page.HELP ? Page.SETTINGS : Page.AGENDA));
-            header.addView(back, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
-            TextView title = Ui.text(this, page == Page.ADD ? "貼上行程" : "操作說明", 20, Ui.INK, true);
+            header.addView(back, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 40)));
+            TextView title = Ui.text(this, page == Page.ADD ? "貼上行程" : "操作說明", 18, Ui.INK, true);
             Ui.pad(title, 12, 0, 0, 0);
             header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         } else {
             String name = getApplicationInfo().loadLabel(getPackageManager()).toString();
             String title = page == Page.AGENDA ? name : page == Page.STATS ? "統計" : "設定";
-            TextView heading = Ui.text(this, title, 20, Ui.INK, true);
-            heading.setMinHeight(Ui.dp(this, 44));
+            TextView heading = Ui.text(this, title, 18, Ui.INK, true);
+            heading.setMinHeight(Ui.dp(this, 34));
             heading.setGravity(Gravity.CENTER_VERTICAL);
             header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
             if (page == Page.SETTINGS) {
-                TextView help = Ui.button(this, "說明", Ui.GREEN, Ui.SOFT, 14);
+                TextView help = Ui.button(this, "說明", Ui.GREEN, Ui.SOFT, 13);
                 help.setOnClickListener(v -> switchTo(Page.HELP));
-                header.addView(help, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+                header.addView(help, new LinearLayout.LayoutParams(-2, Ui.dp(this, 40)));
             }
         }
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
@@ -229,7 +229,7 @@ public final class MainActivity extends Activity {
         screenScroll.setFillViewport(true);
         screenScroll.setClipToPadding(false);
         body = Ui.column(this);
-        Ui.pad(body, 16, 14, 16, page == Page.AGENDA ? 80 : 18);
+        Ui.pad(body, 16, 10, 16, page == Page.AGENDA ? 80 : 18);
         screenScroll.addView(body, new ScrollView.LayoutParams(contentWidth(), -2, Gravity.CENTER_HORIZONTAL));
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(screenScroll, new FrameLayout.LayoutParams(-1, -1));
@@ -305,8 +305,8 @@ public final class MainActivity extends Activity {
             labeled.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
             labeled.setCompoundDrawablePadding(Ui.dp(this, 1));
             labeled.setIncludeFontPadding(false);
-            labeled.setMinHeight(Ui.dp(this, 52));
-            Ui.pad(labeled, 4, 4, 4, 4);
+            labeled.setMinHeight(Ui.dp(this, 46));
+            Ui.pad(labeled, 4, 3, 4, 3);
             tab = labeled;
         } else {
             tab = Ui.iconButton(this, icon, active ? Ui.SOFT : Ui.WHITE);
@@ -320,7 +320,7 @@ public final class MainActivity extends Activity {
             if (page != destination) switchTo(destination);
             else if (!wasExpanded) updateNavigation();
         });
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, expanded ? -2 : Ui.dp(this, 44), 1);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, expanded ? -2 : Ui.dp(this, 36), 1);
         size.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
         navigation.addView(tab, size);
     }
@@ -329,7 +329,7 @@ public final class MainActivity extends Activity {
         List<PlanStore.Row> rows = store.list(day);
         LinearLayout datePanel = Ui.column(this);
         datePanel.setBackground(Ui.shape(this, Ui.GREEN, 22, 0));
-        Ui.pad(datePanel, 12, 14, 12, 15);
+        Ui.pad(datePanel, 12, 10, 12, 11);
         LinearLayout dateControls = Ui.row(this);
         addArrow(dateControls, true, "前一天", () -> setDay(day.minusDays(1)));
         TextView date = Ui.button(this, day.getMonthValue() + " 月 " + day.getDayOfMonth() + " 日",
@@ -351,10 +351,10 @@ public final class MainActivity extends Activity {
             size.topMargin = Ui.dp(this, 6);
             datePanel.addView(today, size);
         }
-        Ui.gap(datePanel, 10);
+        Ui.gap(datePanel, 8);
         Runnable progress = agendaProgress(datePanel);
         body.addView(datePanel);
-        Ui.gap(body, 15);
+        Ui.gap(body, 12);
 
         if (!rows.isEmpty()) {
             LinearLayout filters = Ui.row(this);
@@ -965,25 +965,25 @@ public final class MainActivity extends Activity {
         if (cardMotion != null || pendingEditRefresh != null) return true;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            tapAboveNavigation = false;
+            touchAboveNavigation = false;
             if (navigationExpanded && navigation != null) {
                 int[] location = new int[2];
                 navigation.getLocationOnScreen(location);
                 touchDownX = event.getRawX();
                 touchDownY = event.getRawY();
-                tapAboveNavigation = touchDownY < location[1];
+                touchAboveNavigation = touchDownY < location[1];
             }
-        } else if (tapAboveNavigation && (action == MotionEvent.ACTION_CANCEL
-                || action == MotionEvent.ACTION_POINTER_DOWN
-                || Math.abs(event.getRawX() - touchDownX) > touchSlop
-                || Math.abs(event.getRawY() - touchDownY) > touchSlop)) {
-            tapAboveNavigation = false;
+        } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+            touchAboveNavigation = false;
         }
-        boolean collapse = action == MotionEvent.ACTION_UP && tapAboveNavigation;
+        boolean dragged = action == MotionEvent.ACTION_MOVE && (
+                Math.abs(event.getRawX() - touchDownX) > touchSlop
+                        || Math.abs(event.getRawY() - touchDownY) > touchSlop);
+        boolean collapse = touchAboveNavigation && (action == MotionEvent.ACTION_UP || dragged);
         boolean handled = super.dispatchTouchEvent(event);
         if (collapse) {
-            // Let the original target receive the tap before changing the viewport height.
-            tapAboveNavigation = false;
+            // Keep the gesture with its original target while resizing only the navigation.
+            touchAboveNavigation = false;
             navigationExpanded = false;
             updateNavigation();
         }
