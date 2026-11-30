@@ -122,7 +122,7 @@ public final class ReminderActivity extends Activity {
         }
         for (Map.Entry<Long, Long> entry : displayed.entrySet()) {
             PlanStore.Row row = store.getRow(entry.getKey());
-            if (row != null && row.attempts > 0 && !row.attemptClosed && row.revision == entry.getValue()) {
+            if (row != null && !row.completed && row.attempts > 0 && !row.attemptClosed && row.revision == entry.getValue()) {
                 rows.putIfAbsent(row.id, row);
             }
         }

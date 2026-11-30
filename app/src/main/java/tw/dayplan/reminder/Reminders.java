@@ -13,15 +13,12 @@ import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
-import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.Settings;
 import android.util.Log;
-import android.view.View;
-import android.widget.RemoteViews;
 
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -30,6 +27,7 @@ import java.util.function.Predicate;
 
 final class Reminders {
     static final String FIRE = "tw.dayplan.reminder.FIRE";
+    static final String STOP_COUNTDOWN = "tw.dayplan.reminder.STOP_COUNTDOWN";
     static final String DISMISS = "tw.dayplan.reminder.DISMISS";
     static final String CHANGED = "tw.dayplan.reminder.CHANGED";
     static final String ID = "id";
@@ -174,8 +172,9 @@ final class Reminders {
                 || !context.getSystemService(PowerManager.class).isInteractive();
         boolean overlayAllowed = Settings.canDrawOverlays(context);
         PlanStore.Row first = delivered.get(0);
-        boolean fallbackSound = soundEnabled(context) && (playSound == null || !playSound.test(first));
+        boolean fallbackSound = soundEnabled(context) && !tryPlayback(playSound, first);
         String firstChannel = fallbackSound ? tone(context).id : QUIET;
+        if (!canPostTo(context, firstChannel)) firstChannel = QUIET;
         boolean lockScreenNotifications = canUseLockScreen(context)
                 && context.getSystemService(NotificationManager.class).areNotificationsEnabled()
                 && isHighPriority(context, firstChannel);
@@ -196,15 +195,73 @@ final class Reminders {
         refreshScreens(context);
     }
 
+    private static boolean tryPlayback(Predicate<PlanStore.Row> playSound, PlanStore.Row row) {
+        try {
+            return playSound != null && playSound.test(row);
+        } catch (RuntimeException error) {
+            Log.w("DayPlan", "Reminder audio unavailable; posting the notification", error);
+            return false;
+        }
+    }
+
     static void closeAttempt(Context context, long id, long revision, int attempt) {
-        if (PlanStore.get(context).closeAttempt(id, revision, attempt)) {
-            clearNotification(context, id);
+        PlanStore store = PlanStore.get(context);
+        if (store.closeAttempt(id, revision, attempt)) {
+            NotificationManager notifications = context.getSystemService(NotificationManager.class);
+            notifications.cancel(tag(id), 1);
+            PlanStore.Row row = store.getRow(id);
+            if (row != null && row.revision == revision && row.attemptClosed
+                    && !row.completed && canShowCountdown(context)) postTaskCountdown(context, row);
             refreshScreens(context);
         }
     }
 
+    static boolean showTaskCountdown(Context context, PlanStore.Row row) {
+        if (row == null || row.completed || !canShowCountdown(context)) return false;
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        if (!hasNotice(notifications, tag(row.id))) postTaskCountdown(context, row);
+        return true;
+    }
+
+    private static void postTaskCountdown(Context context, PlanStore.Row row) {
+        long now = System.currentTimeMillis();
+        Intent stop = new Intent(context, ReminderReceiver.class).setAction(STOP_COUNTDOWN)
+                .setData(data("stop", row)).putExtra(ID, row.id);
+        PendingIntent stopAction = PendingIntent.getBroadcast(context, 0, stop, FLAGS);
+        PendingIntent open = PendingIntent.getActivity(context, 0,
+                new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), FLAGS);
+        Notification.Builder countdown = CountdownNotifications.build(context, QUIET, row.item.title,
+                row.item.range(), now, row.item.endMillis(ZoneId.systemDefault()), true)
+                .setContentIntent(open)
+                .setOnlyAlertOnce(true)
+                .addAction(new Notification.Action.Builder(null, "停止倒數", stopAction).build());
+        context.getSystemService(NotificationManager.class).notify(countdownTag(row.id), 1, countdown.build());
+    }
+
+    static void updateTaskCountdown(Context context, long id) {
+        if (hasNotice(context.getSystemService(NotificationManager.class), countdownTag(id))) {
+            showTaskCountdown(context, PlanStore.get(context).getRow(id));
+        }
+    }
+
+    private static boolean hasNotice(NotificationManager notifications, String tag) {
+        for (android.service.notification.StatusBarNotification notice : notifications.getActiveNotifications()) {
+            if (tag.equals(notice.getTag())) return true;
+        }
+        return false;
+    }
+
     static void clearNotification(Context context, long id) {
         context.getSystemService(NotificationManager.class).cancel(tag(id), 1);
+        stopCountdown(context, id);
+    }
+
+    static void stopCountdown(Context context, long id) {
+        context.getSystemService(NotificationManager.class).cancel(countdownTag(id), 1);
+    }
+
+    private static String countdownTag(long id) {
+        return "countdown:" + id;
     }
 
     static void refreshScreens(Context context) {
@@ -244,9 +301,8 @@ final class Reminders {
                 .setData(data("dismiss", row).buildUpon().appendPath(Integer.toString(attempt)).build())
                 .putExtra(ID, row.id).putExtra(REVISION, row.revision).putExtra(ATTEMPT, attempt);
         PendingIntent dismiss = PendingIntent.getBroadcast(context, 0, dismissIntent, FLAGS);
-        Notification.Builder builder = countdownNotice(context, channel, "現在要做｜" + row.item.title,
-                row.item.range() + " · 第 " + attempt + " 次提醒", now, row.item.endMillis(zone))
-                .setOngoing(true)
+        Notification.Builder builder = CountdownNotifications.build(context, channel, "現在要做｜" + row.item.title,
+                row.item.range() + " · 第 " + attempt + " 次提醒", now, row.item.endMillis(zone), true)
                 .setContentIntent(open)
                 .addAction(new Notification.Action.Builder(null, "關閉這次提醒", dismiss).build());
         if (fullScreen) builder.setFullScreenIntent(open, true);
@@ -255,43 +311,22 @@ final class Reminders {
     }
 
     static boolean previewCountdown(Context context) {
-        NotificationManager notifications = context.getSystemService(NotificationManager.class);
-        NotificationChannel channel = notifications.getNotificationChannel(QUIET);
-        if (!notifications.areNotificationsEnabled() || channel == null
-                || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+        if (!canShowCountdown(context)) return false;
         long now = System.currentTimeMillis();
-        notifications.notify(PREVIEW, 1, countdownNotice(context, QUIET, "倒數通知測試",
-                "此通知會自動關閉", now, now + 60_000L).setTimeoutAfter(120_000L).build());
+        context.getSystemService(NotificationManager.class).notify(PREVIEW, 1,
+                CountdownNotifications.build(context, QUIET, "倒數通知測試",
+                        "此通知會自動關閉", now, now + 60_000L, false).setTimeoutAfter(120_000L).build());
         return true;
     }
 
-    private static Notification.Builder countdownNotice(Context context, String channel, String title,
-                                                        String detail, long now, long deadline) {
-        long remaining = deadline - now;
-        boolean countingDown = remaining > 0;
-        String timing = countingDown ? "倒數（負號表示超時）" : "已超時";
-        RemoteViews content = new RemoteViews(context.getPackageName(), R.layout.reminder_notification);
-        content.setTextViewText(R.id.notification_task, title);
-        content.setTextViewText(R.id.notification_status, timing);
-        long base = SystemClock.elapsedRealtime() + deadline - System.currentTimeMillis();
-        content.setChronometer(R.id.notification_timer, base, null, true);
-        content.setChronometerCountDown(R.id.notification_timer, countingDown);
-        RemoteViews expanded = content.clone();
-        expanded.setTextViewText(R.id.notification_detail, detail);
-        expanded.setViewVisibility(R.id.notification_detail, View.VISIBLE);
-        return new Notification.Builder(context, channel)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(title)
-                .setContentText(timing + " " + ReminderCountdown.format(remaining) + " · " + detail)
-                .setCustomContentView(content)
-                .setCustomBigContentView(expanded)
-                .setStyle(new Notification.DecoratedCustomViewStyle())
-                .setColor(ReminderCountdown.phase(remaining).accent)
-                .setWhen(now)
-                .setShowWhen(false)
-                .setPriority(Notification.PRIORITY_MAX)
-                .setCategory(Notification.CATEGORY_ALARM)
-                .setVisibility(Notification.VISIBILITY_PUBLIC);
+    private static boolean canShowCountdown(Context context) {
+        return context.getSystemService(NotificationManager.class).areNotificationsEnabled()
+                && canPostTo(context, QUIET);
+    }
+
+    private static boolean canPostTo(Context context, String id) {
+        NotificationChannel channel = context.getSystemService(NotificationManager.class).getNotificationChannel(id);
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
     }
 
     private static Intent screen(Context context, PlanStore.Row row) {

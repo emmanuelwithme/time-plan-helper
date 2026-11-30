@@ -9,6 +9,8 @@ public final class ReminderReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (Reminders.FIRE.equals(action)) {
             if (!ReminderService.start(context, false)) Reminders.deliver(context, null);
+        } else if (Reminders.STOP_COUNTDOWN.equals(action)) {
+            Reminders.stopCountdown(context, intent.getLongExtra(Reminders.ID, -1));
         } else if (Reminders.DISMISS.equals(action)) {
             Reminders.closeAttempt(context, intent.getLongExtra(Reminders.ID, -1),
                     intent.getLongExtra(Reminders.REVISION, -1), intent.getIntExtra(Reminders.ATTEMPT, -1));

@@ -131,7 +131,7 @@ public final class ReminderService extends Service {
         PlanStore store = PlanStore.get(this);
         if (playingId > 0) {
             PlanStore.Row current = store.getRow(playingId);
-            if (current == null || current.attemptClosed || current.revision != playingRevision
+            if (current == null || current.completed || current.attemptClosed || current.revision != playingRevision
                     || !Reminders.soundEnabled(this)) {
                 stopSound();
             }

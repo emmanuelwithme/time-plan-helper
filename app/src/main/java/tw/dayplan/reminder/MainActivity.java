@@ -556,6 +556,9 @@ public final class MainActivity extends Activity {
             showState.accept(saved);
             progress.run();
             if (saved == null) return;
+            if (saved.completed) Reminders.clearNotification(this, saved.id);
+            Reminders.schedule(this);
+            Reminders.refreshScreens(this);
             if (celebrate && saved.completed) badge.play(root);
             if (!agendaFilter.includes(saved)) {
                 Runnable remove = () -> {
@@ -598,10 +601,17 @@ public final class MainActivity extends Activity {
             menu.getMenu().add(0, 1, 0, "編輯行程");
             menu.getMenu().add(0, 2, 1, "實際時間");
             menu.getMenu().add(0, 3, 2, "刪除行程");
+            PlanStore.Row current = store.getRow(row.id);
+            if (current != null && !current.completed) {
+                menu.getMenu().add(0, 4, 3, "顯示任務倒數");
+            }
             menu.setOnMenuItemClickListener(option -> {
                 if (option.getItemId() == 1) change.run();
                 else if (option.getItemId() == 2) showCompletionForm(row.id, () -> update.accept(false));
-                else remove.run();
+                else if (option.getItemId() == 3) remove.run();
+                else toast(Reminders.showTaskCountdown(this, store.getRow(row.id))
+                        ? "已顯示任務倒數，請下拉通知列查看"
+                        : "請確認任務尚未完成，並開啟優先倒數通知");
                 return true;
             });
             menu.show();
@@ -1152,6 +1162,8 @@ public final class MainActivity extends Activity {
                 store.edit(row.id, updated, now);
                 if (!row.item.sameStart(updated)) {
                     Reminders.clearNotification(this, row.id);
+                } else {
+                    Reminders.updateTaskCountdown(this, row.id);
                 }
                 Reminders.refreshScreens(this);
             }
@@ -1375,6 +1387,12 @@ public final class MainActivity extends Activity {
             }
         });
         reminderChannelSettings("優先倒數通知", Reminders.QUIET);
+        if (Build.VERSION.SDK_INT >= 36) {
+            permission("即時更新", "允許 Android 在鎖屏與通知列突出顯示任務倒數。",
+                    getSystemService(NotificationManager.class).canPostPromotedNotifications(),
+                    () -> launchSetting(new Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
+        }
         if (Reminders.soundEnabled(this) && !Reminders.isHighPriority(this, Reminders.tone(this).id)) {
             reminderChannelSettings("有聲提醒通知", Reminders.tone(this).id);
         }

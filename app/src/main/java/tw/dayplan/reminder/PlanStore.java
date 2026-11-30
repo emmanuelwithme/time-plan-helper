@@ -215,23 +215,23 @@ final class PlanStore extends SQLiteOpenHelper {
     }
 
     List<Row> due(long now) {
-        return query("next_alarm > 0 AND next_alarm <= ?", args(now), "next_alarm, id");
+        return query("completed=0 AND next_alarm > 0 AND next_alarm <= ?", args(now), "next_alarm, id");
     }
 
     List<Row> recentReminders(long since) {
-        return query("dismissed=0 AND last_alarm >= ?", args(since), "last_alarm DESC, day, start, id");
+        return query("completed=0 AND dismissed=0 AND last_alarm >= ?", args(since), "last_alarm DESC, day, start, id");
     }
 
     long nextAlarm() {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT next_alarm FROM plans WHERE next_alarm>0 ORDER BY next_alarm LIMIT 1", null)) {
+                "SELECT next_alarm FROM plans WHERE completed=0 AND next_alarm>0 ORDER BY next_alarm LIMIT 1", null)) {
             return c.moveToFirst() ? c.getLong(0) : 0L;
         }
     }
 
     long nextRetry() {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT next_alarm FROM plans WHERE next_alarm>0 AND attempts>0 ORDER BY next_alarm LIMIT 1",
+                "SELECT next_alarm FROM plans WHERE completed=0 AND next_alarm>0 AND attempts>0 ORDER BY next_alarm LIMIT 1",
                 null)) {
             return c.moveToFirst() ? c.getLong(0) : 0L;
         }
