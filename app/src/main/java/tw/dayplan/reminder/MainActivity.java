@@ -111,8 +111,31 @@ public final class MainActivity extends Activity {
             statisticsPeriod = ScorePeriod.valueOf(state.getString("statisticsPeriod", statisticsPeriod.name()));
             draftText = state.getString("draft", draftText);
         }
+        if (state == null) selectNotificationDate(getIntent());
         Reminders.channels(this);
         render();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (selectNotificationDate(intent)) {
+            captureDraft();
+            openPage(Page.AGENDA);
+        }
+    }
+
+    private boolean selectNotificationDate(Intent intent) {
+        String date = intent == null ? null : intent.getStringExtra(CurrentTaskNotifications.OPEN_DAY);
+        if (date == null) return false;
+        try {
+            day = PlanText.parseDate(date);
+            page = Page.AGENDA;
+            agendaFilter = AgendaFilter.ALL;
+            return true;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     @Override public void onStart() {
@@ -1367,6 +1390,16 @@ public final class MainActivity extends Activity {
             if (!Reminders.vibrate(this)) toast("暫時無法震動，請確認裝置是否支援");
         });
         prefs.addView(tryVibration, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+        Ui.gap(prefs, 8);
+        Switch currentCountdown = new Switch(this);
+        currentCountdown.setText("自動顯示進行中倒數");
+        currentCountdown.setTextSize(17);
+        currentCountdown.setTextColor(Ui.INK);
+        currentCountdown.setMinHeight(Ui.dp(this, 48));
+        currentCountdown.setChecked(CurrentTaskNotifications.isEnabled(this));
+        currentCountdown.setOnCheckedChangeListener((button, enabled) ->
+                CurrentTaskNotifications.setEnabled(this, enabled));
+        prefs.addView(currentCountdown);
         body.addView(prefs);
         Ui.gap(body, 18);
 
@@ -1515,7 +1548,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
-        if (code == 1 && page == Page.SETTINGS) render();
+        if (code == 1) {
+            CurrentTaskNotifications.sync(this, -1);
+            if (page == Page.SETTINGS) render();
+        }
     }
 
     private boolean notificationsOn() {

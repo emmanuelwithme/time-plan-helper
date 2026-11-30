@@ -1,6 +1,7 @@
 package tw.dayplan.reminder;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -9,6 +10,7 @@ import android.view.View;
 /** The comic punctuation drawn above a full-screen reminder. */
 final class ReminderMarks extends View {
     private static final int OUTLINE = 0xFF20192E;
+    private static Bitmap notificationIcon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path burst = new Path();
 
@@ -24,6 +26,17 @@ final class ReminderMarks extends View {
             else burst.lineTo(x, y);
         }
         burst.close();
+    }
+
+    static Bitmap notificationIcon(Context context) {
+        if (notificationIcon == null) {
+            Bitmap bitmap = Bitmap.createBitmap(144, 64, Bitmap.Config.ARGB_8888);
+            ReminderMarks marks = new ReminderMarks(context);
+            marks.layout(0, 0, bitmap.getWidth(), bitmap.getHeight());
+            marks.draw(new Canvas(bitmap));
+            notificationIcon = bitmap;
+        }
+        return notificationIcon;
     }
 
     @Override protected void onDraw(Canvas canvas) {

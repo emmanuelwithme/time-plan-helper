@@ -128,6 +128,11 @@ final class Reminders {
     }
 
     static void schedule(Context context) {
+        scheduleAlarm(context);
+        CurrentTaskNotifications.sync(context, -1);
+    }
+
+    private static void scheduleAlarm(Context context) {
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         long next = PlanStore.get(context).nextAlarm();
         PendingIntent trigger = PendingIntent.getBroadcast(context, 0,
@@ -210,7 +215,8 @@ final class Reminders {
             NotificationManager notifications = context.getSystemService(NotificationManager.class);
             notifications.cancel(tag(id), 1);
             PlanStore.Row row = store.getRow(id);
-            if (row != null && row.revision == revision && row.attemptClosed
+            long current = CurrentTaskNotifications.sync(context, id);
+            if (current != id && row != null && row.revision == revision && row.attemptClosed
                     && !row.completed && canShowCountdown(context)) postTaskCountdown(context, row);
             refreshScreens(context);
         }
@@ -224,9 +230,10 @@ final class Reminders {
     }
 
     private static void postTaskCountdown(Context context, PlanStore.Row row) {
+        CurrentTaskNotifications.clearForTask(context, row.id);
         long now = System.currentTimeMillis();
         Intent stop = new Intent(context, ReminderReceiver.class).setAction(STOP_COUNTDOWN)
-                .setData(data("stop", row)).putExtra(ID, row.id);
+                .setData(data("stop", row)).putExtra(ID, row.id).putExtra(REVISION, row.revision);
         PendingIntent stopAction = PendingIntent.getBroadcast(context, 0, stop, FLAGS);
         PendingIntent open = PendingIntent.getActivity(context, 0,
                 new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), FLAGS);
@@ -254,13 +261,14 @@ final class Reminders {
     static void clearNotification(Context context, long id) {
         context.getSystemService(NotificationManager.class).cancel(tag(id), 1);
         stopCountdown(context, id);
+        CurrentTaskNotifications.clearForTask(context, id);
     }
 
     static void stopCountdown(Context context, long id) {
         context.getSystemService(NotificationManager.class).cancel(countdownTag(id), 1);
     }
 
-    private static String countdownTag(long id) {
+    static String countdownTag(long id) {
         return "countdown:" + id;
     }
 
@@ -270,6 +278,7 @@ final class Reminders {
 
     static void channels(Context context) {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        CurrentTaskNotifications.createChannel(notifications);
         for (Tone tone : Tone.values()) {
             NotificationChannel channel = new NotificationChannel(tone.id, tone.label + "提醒",
                     NotificationManager.IMPORTANCE_HIGH);
@@ -306,7 +315,11 @@ final class Reminders {
                 .setContentIntent(open)
                 .addAction(new Notification.Action.Builder(null, "關閉這次提醒", dismiss).build());
         if (fullScreen) builder.setFullScreenIntent(open, true);
-        clearNotification(context, row.id);
+        notifications.cancel(tag(row.id), 1);
+        if (notifications.areNotificationsEnabled() && canPostTo(context, channel)) {
+            stopCountdown(context, row.id);
+            CurrentTaskNotifications.clearForTask(context, row.id);
+        }
         notifications.notify(tag(row.id), 1, builder.build());
     }
 
@@ -339,7 +352,7 @@ final class Reminders {
         return Uri.parse("dayplan://" + action + "/" + row.id + "/" + row.revision);
     }
 
-    private static String tag(long id) {
+    static String tag(long id) {
         return "plan:" + id;
     }
 }

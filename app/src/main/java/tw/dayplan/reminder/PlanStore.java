@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -216,6 +217,24 @@ final class PlanStore extends SQLiteOpenHelper {
 
     List<Row> due(long now) {
         return query("completed=0 AND next_alarm > 0 AND next_alarm <= ?", args(now), "next_alarm, id");
+    }
+
+    Row currentTaskAt(long now, ZoneId zone) {
+        LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        // A plan on the prior page can start the next day and itself run past midnight.
+        List<Row> candidates = query("completed=0 AND day BETWEEN ? AND ?",
+                new String[]{today.minusDays(2).toString(), today.toString()}, "id");
+        Row current = null;
+        long currentStart = Long.MIN_VALUE;
+        for (Row row : candidates) {
+            long start = row.item.startMillis(zone);
+            long end = row.item.hasEnd() ? row.item.endMillis(zone) : start + Reminders.INTERVAL;
+            if (start > currentStart && start <= now && now < end) {
+                current = row;
+                currentStart = start;
+            }
+        }
+        return current;
     }
 
     List<Row> recentReminders(long since) {

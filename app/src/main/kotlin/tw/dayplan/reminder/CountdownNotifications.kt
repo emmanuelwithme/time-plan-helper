@@ -32,6 +32,7 @@ internal object CountdownNotifications {
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(ongoing)
+        if (ongoing) builder.setLargeIcon(ReminderMarks.notificationIcon(context))
         val status = "$timing ${ReminderCountdown.format(remaining)}"
         if (Build.VERSION.SDK_INT >= 36) {
             builder
